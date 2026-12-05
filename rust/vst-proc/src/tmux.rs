@@ -589,19 +589,26 @@ impl Tmux {
     /// Known limitation: only the active pane is read. Agent sessions are one
     /// window / one pane; a user-split pane can hide the agent's death.
     pub fn list_session_panes(&self) -> Option<HashMap<String, SessionPaneInfo>> {
-        let format = format!("#{{session_name}}|{PANE_INFO_FORMAT}");
-        match self.run(&["list-sessions", "-F", &format]) {
-            Ok(stdout) => Some(parse_list_session_panes(&stdout)),
-            Err(e) => match classify_list_sessions_error(e.stderr()) {
-                ListErrorClass::NoServer => Some(HashMap::new()),
-                ListErrorClass::Uninterpretable => {
-                    tracing::warn!(
-                        "[tmux] list-sessions failed, skipping liveness check: {}",
-                        e.stderr().trim()
-                    );
-                    None
-                }
-            },
+        #[cfg(windows)]
+        {
+            None
+        }
+        #[cfg(not(windows))]
+        {
+            let format = format!("#{{session_name}}|{PANE_INFO_FORMAT}");
+            match self.run(&["list-sessions", "-F", &format]) {
+                Ok(stdout) => Some(parse_list_session_panes(&stdout)),
+                Err(e) => match classify_list_sessions_error(e.stderr()) {
+                    ListErrorClass::NoServer => Some(HashMap::new()),
+                    ListErrorClass::Uninterpretable => {
+                        tracing::warn!(
+                            "[tmux] list-sessions failed, skipping liveness check: {}",
+                            e.stderr().trim()
+                        );
+                        None
+                    }
+                },
+            }
         }
     }
 
@@ -658,18 +665,25 @@ impl Tmux {
     /// it maps to an empty set; anything else maps to `None` and the caller
     /// skips.
     pub fn list_session_names(&self) -> Option<HashSet<String>> {
-        match self.run(&["list-sessions", "-F", "#{session_name}"]) {
-            Ok(stdout) => Some(parse_list_sessions_output(&stdout)),
-            Err(e) => match classify_list_sessions_error(e.stderr()) {
-                ListErrorClass::NoServer => Some(HashSet::new()),
-                ListErrorClass::Uninterpretable => {
-                    tracing::warn!(
-                        "[tmux] list-sessions failed, skipping liveness check: {}",
-                        e.stderr().trim()
-                    );
-                    None
-                }
-            },
+        #[cfg(windows)]
+        {
+            None
+        }
+        #[cfg(not(windows))]
+        {
+            match self.run(&["list-sessions", "-F", "#{session_name}"]) {
+                Ok(stdout) => Some(parse_list_sessions_output(&stdout)),
+                Err(e) => match classify_list_sessions_error(e.stderr()) {
+                    ListErrorClass::NoServer => Some(HashSet::new()),
+                    ListErrorClass::Uninterpretable => {
+                        tracing::warn!(
+                            "[tmux] list-sessions failed, skipping liveness check: {}",
+                            e.stderr().trim()
+                        );
+                        None
+                    }
+                },
+            }
         }
     }
 

@@ -56,9 +56,8 @@ pub fn exec_successor(exe: &Path, args: &[OsString], nonce: &str, port: u16) -> 
     #[cfg(windows)]
     {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW);
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
         match cmd.spawn() {
             Ok(_) => std::process::exit(0),
             Err(err) => {
