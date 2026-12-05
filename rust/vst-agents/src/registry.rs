@@ -6,6 +6,7 @@
 //! enum after resolving.
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -25,22 +26,27 @@ pub fn check_binary(binary: &str) -> bool {
     resolve_binary(binary, &effective_path()).is_some()
 }
 
-/// Resolve `binary` to an absolute executable path by searching the
-/// colon-joined `path`. An entry already containing a path separator is
-/// treated as an absolute path and returned if executable. Requires the
-/// executable bit (mode & 0o111).
+/// Resolve `binary` to an absolute executable path by searching `path`.
 pub fn resolve_binary(binary: &str, path: &str) -> Option<PathBuf> {
-    let candidates: Vec<PathBuf> = if binary.contains('/') {
-        vec![PathBuf::from(binary)]
-    } else {
-        path.split(':')
-            .filter(|d| !d.is_empty() && d.starts_with('/'))
-            .map(|d| PathBuf::from(d).join(binary))
-            .collect()
-    };
-    candidates.into_iter().find(|c| is_executable(c))
+    #[cfg(windows)]
+    {
+        vst_proc::path_lookup::which_in(binary, Some(std::ffi::OsStr::new(path)))
+    }
+    #[cfg(not(windows))]
+    {
+        let candidates: Vec<PathBuf> = if binary.contains('/') {
+            vec![PathBuf::from(binary)]
+        } else {
+            path.split(':')
+                .filter(|d| !d.is_empty() && d.starts_with('/'))
+                .map(|d| PathBuf::from(d).join(binary))
+                .collect()
+        };
+        candidates.into_iter().find(|c| is_executable(c))
+    }
 }
 
+#[cfg(not(windows))]
 fn is_executable(p: &PathBuf) -> bool {
     std::fs::metadata(p)
         .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -95,7 +101,9 @@ mod tests {
 
     #[test]
     fn check_binary_finds_present_binary() {
-        // `sh` is guaranteed present on any POSIX runner.
+        #[cfg(windows)]
+        assert!(check_binary("cmd"));
+        #[cfg(not(windows))]
         assert!(check_binary("sh"));
     }
 
@@ -120,11 +128,19 @@ mod tests {
     }
 
     fn make_executable(dir: &std::path::Path, name: &str) {
-        let p = dir.join(name);
-        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut perms = std::fs::metadata(&p).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&p, perms).unwrap();
+        #[cfg(windows)]
+        {
+            let p = dir.join(format!("{name}.cmd"));
+            std::fs::write(&p, "@echo off\r\nexit /b 0\r\n").unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            let p = dir.join(name);
+            std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+            let mut perms = std::fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&p, perms).unwrap();
+        }
     }
 
     fn unique_tmp(name: &str) -> std::path::PathBuf {
@@ -149,17 +165,28 @@ mod tests {
         // Found when the dir is on the path.
         let found = resolve_binary("probe-bin", &path_str);
         assert!(found.is_some());
+        #[cfg(windows)]
+        assert!(found
+            .unwrap()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&dir.join("probe-bin.cmd").to_string_lossy()));
+        #[cfg(not(windows))]
         assert_eq!(found.unwrap(), dir.join("probe-bin"));
 
         // Not found when the dir is NOT on the path.
+        #[cfg(windows)]
+        assert!(resolve_binary("probe-bin", r"C:\Windows\System32").is_none());
+        #[cfg(not(windows))]
         assert!(resolve_binary("probe-bin", "/usr/bin:/bin").is_none());
 
         // Not found when the entry is relative (dropped).
+        #[cfg(not(windows))]
         assert!(resolve_binary("probe-bin", ".").is_none());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn resolve_binary_requires_exec_bit() {
         let dir = unique_tmp("exec-bit");
@@ -178,12 +205,19 @@ mod tests {
         let dir = unique_tmp("abs");
         std::fs::create_dir_all(&dir).unwrap();
         make_executable(&dir, "abs-probe");
-        let abs = dir.join("abs-probe").display().to_string();
+        let target = if cfg!(windows) {
+            dir.join("abs-probe.cmd")
+        } else {
+            dir.join("abs-probe")
+        };
+        let abs = target.display().to_string();
 
-        assert_eq!(
-            resolve_binary(&abs, "/usr/bin:/bin"),
-            Some(dir.join("abs-probe"))
-        );
+        #[cfg(windows)]
+        let dummy_path = r"C:\Windows\System32";
+        #[cfg(not(windows))]
+        let dummy_path = "/usr/bin:/bin";
+
+        assert_eq!(resolve_binary(&abs, dummy_path), Some(target));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -5,6 +5,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -90,12 +91,13 @@ pub fn write(
     let json_bytes = serde_json::to_vec_pretty(&payload)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.open(&path)?;
 
+    #[cfg(unix)]
     // Under permissive umask (e.g. umask 000), OpenOptions mode might be affected by umask on some systems.
     // Explicitly set permissions to 0600.
     let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
@@ -121,12 +123,11 @@ pub(crate) fn consume_with_uid(
 ) -> Option<HandoffData> {
     let path = handoff_path(vst_home);
 
-    // Open with custom_flags(libc::O_NOFOLLOW)
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)
-    {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    opts.custom_flags(libc::O_NOFOLLOW);
+    let file = match opts.open(&path) {
         Ok(f) => f,
         Err(_) => {
             let _ = fs::remove_file(&path);
@@ -148,17 +149,22 @@ pub(crate) fn consume_with_uid(
         return None;
     }
 
-    // Owner uid must match effective uid
-    if meta.uid() != expected_uid {
-        let _ = fs::remove_file(&path);
-        return None;
-    }
+    #[cfg(unix)]
+    {
+        // Owner uid must match effective uid
+        if meta.uid() != expected_uid {
+            let _ = fs::remove_file(&path);
+            return None;
+        }
 
-    // Mode check: permissions must be 0600 (mode & 0o777 == 0o600)
-    if (meta.permissions().mode() & 0o777) != 0o600 {
-        let _ = fs::remove_file(&path);
-        return None;
+        // Mode check: permissions must be 0600 (mode & 0o777 == 0o600)
+        if (meta.permissions().mode() & 0o777) != 0o600 {
+            let _ = fs::remove_file(&path);
+            return None;
+        }
     }
+    #[cfg(not(unix))]
+    let _ = expected_uid;
 
     let stored: StoredHandoff = match serde_json::from_reader(file) {
         Ok(s) => s,
@@ -219,6 +225,7 @@ pub async fn delete_once_serving(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
 
@@ -238,8 +245,11 @@ mod tests {
         let nonce = write(dir.path(), &auth, 8080, "boot-1").unwrap();
 
         assert!(handoff_path(dir.path()).exists());
-        let meta = fs::metadata(handoff_path(dir.path())).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            let meta = fs::metadata(handoff_path(dir.path())).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
 
         let consumed = consume(dir.path(), &nonce).expect("should consume valid handoff");
         assert_eq!(consumed.port, 8080);
@@ -263,13 +273,12 @@ mod tests {
             r#"{{"nonce":"n1","expiresAt":{},"writerBootId":"b","port":9,"auth":{{"daemon_token":"t","browser_epoch":3,"sessions":[{{"token_id":"x","scope":"s","issued_at":1,"expires_at":null,"epoch":3}}]}}}}"#,
             now_ms() + 60_000
         );
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .unwrap();
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts.open(&path).unwrap();
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .unwrap();
         file.write_all(json.as_bytes()).unwrap();
@@ -304,13 +313,12 @@ mod tests {
             port: 8080,
         };
         let bytes = serde_json::to_vec(&payload).unwrap();
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .unwrap();
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts.open(&path).unwrap();
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .unwrap();
         file.write_all(&bytes).unwrap();
@@ -320,6 +328,7 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_wrong_mode_deletes_file() {
         let dir = tempdir().unwrap();
@@ -333,6 +342,7 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_symlink_deletes_link() {
         let dir = tempdir().unwrap();
@@ -346,6 +356,7 @@ mod tests {
         assert!(!link.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_wrong_uid_deletes_file() {
         let dir = tempdir().unwrap();

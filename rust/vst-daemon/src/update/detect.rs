@@ -34,6 +34,7 @@ impl DetectEnv for RealEnv {
     }
     fn home(&self) -> PathBuf {
         std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
             .unwrap_or_default()
     }
@@ -456,6 +457,7 @@ mod tests {
         assert_eq!(m2, InstallMethod::AppImage);
     }
 
+    #[cfg(unix)]
     #[test]
     fn curl_cli_and_curl_appimage_are_both_targets() {
         // install.sh on glibc x86_64 Linux installs both.
@@ -491,6 +493,7 @@ mod tests {
         assert!(targets.is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn curl_cli_beside_dmg_app_lists_manual_dmg() {
         let home = PathBuf::from("/Users/u");
@@ -566,8 +569,10 @@ mod tests {
     }
 
     /// Real-process env with a faked ELF magic so a shell script classifies.
+    #[cfg(unix)]
     struct HangEnv(PathBuf);
 
+    #[cfg(unix)]
     impl DetectEnv for HangEnv {
         fn var(&self, _: &str) -> Option<String> {
             None
@@ -589,6 +594,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn hung_vst_does_not_block_detect_d11() {
         use std::os::unix::fs::PermissionsExt;

@@ -10,7 +10,9 @@
 
 use std::collections::HashMap;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -50,7 +52,14 @@ fn map_confine(e: io::Error) -> ConfineError {
 
 /// ENOENT, or ENOTDIR (a path component is a file): the file is not there.
 pub fn is_not_found(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ENOTDIR)
+    #[cfg(unix)]
+    {
+        e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ENOTDIR)
+    }
+    #[cfg(windows)]
+    {
+        e.kind() == io::ErrorKind::NotFound || matches!(e.raw_os_error(), Some(2 | 3 | 267))
+    }
 }
 
 /// Resolve `abs` and require it to live under the canonical `root`.
@@ -90,6 +99,7 @@ pub trait VolumeProbe: Send + Sync + 'static {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FsProbe;
 
+#[cfg(unix)]
 fn swap_case(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -104,36 +114,53 @@ fn swap_case(s: &str) -> String {
         .collect()
 }
 
+#[cfg(unix)]
 fn has_cased_letter(s: &str) -> bool {
     s.chars().any(|c| c.is_lowercase() || c.is_uppercase())
 }
 
 impl VolumeProbe for FsProbe {
     fn device_of(&self, dir: &Path) -> Option<u64> {
-        std::fs::metadata(dir).ok().map(|m| m.dev())
+        #[cfg(unix)]
+        {
+            std::fs::metadata(dir).ok().map(|m| m.dev())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = dir;
+            Some(1)
+        }
     }
 
     fn case_insensitive(&self, canonical_dir: &Path) -> bool {
-        let mut cur = Some(canonical_dir);
-        while let Some(dir) = cur {
-            if let (Some(name), Some(parent)) = (dir.file_name(), dir.parent()) {
-                if let Some(name) = name.to_str().filter(|n| has_cased_letter(n)) {
-                    let swapped = swap_case(name);
-                    if swapped == name {
-                        return false;
+        #[cfg(unix)]
+        {
+            let mut cur = Some(canonical_dir);
+            while let Some(dir) = cur {
+                if let (Some(name), Some(parent)) = (dir.file_name(), dir.parent()) {
+                    if let Some(name) = name.to_str().filter(|n| has_cased_letter(n)) {
+                        let swapped = swap_case(name);
+                        if swapped == name {
+                            return false;
+                        }
+                        let orig = std::fs::metadata(dir);
+                        let alt = std::fs::metadata(parent.join(swapped));
+                        return match (orig, alt) {
+                            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+                            _ => false,
+                        };
                     }
-                    let orig = std::fs::metadata(dir);
-                    let alt = std::fs::metadata(parent.join(swapped));
-                    return match (orig, alt) {
-                        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-                        _ => false,
-                    };
                 }
+                cur = dir.parent();
             }
-            cur = dir.parent();
+            // No cased component at all (e.g. `/`): treat as case-sensitive.
+            false
         }
-        // No cased component at all (e.g. `/`): treat as case-sensitive.
-        false
+        #[cfg(not(unix))]
+        {
+            let _ = canonical_dir;
+            cfg!(windows)
+        }
     }
 }
 
@@ -214,7 +241,11 @@ fn fold_components(p: &Path) -> Vec<String> {
     p.components()
         .filter_map(|c| match c {
             Component::Normal(n) => {
-                Some(nfc(&String::from_utf8_lossy(n.as_bytes())).to_lowercase())
+                #[cfg(unix)]
+                let s = String::from_utf8_lossy(n.as_bytes()).into_owned();
+                #[cfg(not(unix))]
+                let s = n.to_string_lossy().into_owned();
+                Some(nfc(&s).to_lowercase())
             }
             _ => None,
         })
@@ -274,7 +305,7 @@ fn home_dirs(vst_home: &Path) -> Vec<PathBuf> {
     if let Some(parent) = vst_home.parent() {
         cands.push(parent.to_path_buf());
     }
-    if let Some(h) = std::env::var_os("HOME") {
+    if let Some(h) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         if !h.is_empty() {
             cands.push(PathBuf::from(h));
         }
@@ -369,7 +400,7 @@ const DENY_SETS_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn deny_sets(vst_home: &Path) -> Arc<DenySets> {
     static CACHE: Mutex<Vec<DenyCacheEntry>> = Mutex::new(Vec::new());
-    let home_env = std::env::var_os("HOME");
+    let home_env = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let mut cache = CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

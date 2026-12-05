@@ -6,6 +6,7 @@
 
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -43,10 +44,12 @@ fn map_io(e: io::Error) -> ReadError {
         ReadError::NotFound
     } else if e.kind() == io::ErrorKind::PermissionDenied {
         ReadError::Unreadable("EACCES".to_string())
-    } else if e.raw_os_error() == Some(libc::ELOOP) {
-        // O_NOFOLLOW on a final-component symlink.
-        ReadError::Denied
     } else {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            // O_NOFOLLOW on a final-component symlink.
+            return ReadError::Denied;
+        }
         ReadError::Io(e)
     }
 }
@@ -55,6 +58,7 @@ fn map_io(e: io::Error) -> ReadError {
 /// macOS, `/proc/self/fd/N` on Linux). `None` when the platform cannot say.
 #[allow(unsafe_code)]
 pub fn fd_real_path(file: &File) -> Option<PathBuf> {
+    #[cfg(unix)]
     use std::os::fd::AsRawFd;
     #[cfg(target_os = "macos")]
     {
@@ -112,11 +116,15 @@ pub fn open_artifact(
     if is_denied(&canon, &deny.vst_home, &deny.registered_roots) {
         return Err(ReadError::Denied);
     }
-    // O_NONBLOCK: opening a FIFO returns instead of hanging; the type check
-    // happens on the open fd below.
+    #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(&canon)
+        .map_err(map_io)?;
+    #[cfg(not(unix))]
+    let file = OpenOptions::new()
+        .read(true)
         .open(&canon)
         .map_err(map_io)?;
     verify_open_path(&file, &canon, deny)?;
@@ -124,13 +132,18 @@ pub fn open_artifact(
     if !post.file_type().is_file() {
         return Err(ReadError::Denied);
     }
-    let pre = std::fs::metadata(&canon).map_err(map_io)?;
-    if (pre.dev(), pre.ino()) != (post.dev(), post.ino()) {
-        return Err(ReadError::Denied);
+    #[cfg(unix)]
+    {
+        let pre = std::fs::metadata(&canon).map_err(map_io)?;
+        if (pre.dev(), pre.ino()) != (post.dev(), post.ino()) {
+            return Err(ReadError::Denied);
+        }
+        if post.nlink() > 1 && !allow_hardlink {
+            return Err(ReadError::Denied);
+        }
     }
-    if post.nlink() > 1 && !allow_hardlink {
-        return Err(ReadError::Denied);
-    }
+    #[cfg(not(unix))]
+    let _ = allow_hardlink;
     Ok((file, post))
 }
 
@@ -206,7 +219,20 @@ pub fn image_mime(path: &Path) -> Option<&'static str> {
 }
 
 fn etag_of(meta: &Metadata) -> String {
-    etag_from(meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())
+    #[cfg(unix)]
+    {
+        etag_from(meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())
+    }
+    #[cfg(not(unix))]
+    {
+        let (sec, nsec) = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs() as i64, d.subsec_nanos() as i64))
+            .unwrap_or((0, 0));
+        etag_from(0, meta.len(), sec, nsec)
+    }
 }
 
 /// Seconds and nanoseconds stay separate fields: XOR-ing them let different

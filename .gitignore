@@ -107,3 +107,4 @@ coverage/
 .playwright-mcp/
 shots/
 web-ui/.vitest/
+/dist-win/

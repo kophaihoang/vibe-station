@@ -494,19 +494,24 @@ impl SessionStream for TmuxOutputStream {
         if self.inner.closed.load(Ordering::SeqCst) {
             return;
         }
-        let fd = match self.inner.master.lock().unwrap().as_ref() {
-            Some(master) => master.as_raw_fd(),
-            None => None,
-        };
-        let Some(fd) = fd else { return };
-        // `fd` is still owned by `master` (held in the mutex above; only
-        // `detach()` clears it, under the same lock) — `write_borrowed_fd`
-        // writes through it without taking ownership, so it is never closed
-        // here. This crate `#![forbid(unsafe_code)]`; the one documented
-        // `unsafe` FFI boundary this needs lives in `vst-proc` instead — see
-        // its module doc comment for why this must not go through
-        // `MasterPty::take_writer()`.
-        vst_proc::write_borrowed_fd(fd, data.as_bytes());
+        #[cfg(unix)]
+        {
+            let fd = match self.inner.master.lock().unwrap().as_ref() {
+                Some(master) => master.as_raw_fd(),
+                None => None,
+            };
+            let Some(fd) = fd else { return };
+            // `fd` is still owned by `master` (held in the mutex above; only
+            // `detach()` clears it, under the same lock) — `write_borrowed_fd`
+            // writes through it without taking ownership, so it is never closed
+            // here. This crate `#![forbid(unsafe_code)]`; the one documented
+            // `unsafe` FFI boundary this needs lives in `vst-proc` instead — see
+            // its module doc comment for why this must not go through
+            // `MasterPty::take_writer()`.
+            vst_proc::write_borrowed_fd(fd, data.as_bytes());
+        }
+        #[cfg(not(unix))]
+        let _ = data;
     }
 
     /// True once `attach()` has installed the PTY master, i.e. once `write()`

@@ -4,7 +4,6 @@
 //! edit counts or reorder rows.
 
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use vst_store::artifacts::{ArtifactRecord, ArtifactWrite, UpsertOutcome};
@@ -73,7 +72,18 @@ enum Prepared {
 }
 
 pub(crate) fn mtime_ms_of(m: &std::fs::Metadata) -> i64 {
-    m.mtime() * 1000 + m.mtime_nsec() / 1_000_000
+    #[cfg(unix)]
+    {
+        m.mtime() * 1000 + m.mtime_nsec() / 1_000_000
+    }
+    #[cfg(not(unix))]
+    {
+        m.modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
 }
 
 fn measure(keyer: &PathKeyer, path: &Path, root: &Path, deny: &DenyCtx) -> Result<Measured, Skip> {

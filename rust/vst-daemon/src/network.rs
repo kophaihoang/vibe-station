@@ -11,6 +11,7 @@
 //! this module only exposes the channel so the control surface stays local.
 
 use std::net::{IpAddr, SocketAddr};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -190,18 +191,20 @@ pub fn persist_allow_network(path: &Path, enabled: bool) -> std::io::Result<()> 
     // Distinct from `run.rs`'s `write_config` temp so concurrent writers never share a file.
     let tmp = path.with_extension("json.net.tmp");
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        // 0600 at creation, so the tokens are never briefly world-readable.
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
         f.write_all(out.as_bytes())?;
+        #[cfg(unix)]
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     }
     std::fs::rename(&tmp, path)?;
+    #[cfg(unix)]
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(())
 }
@@ -365,9 +368,12 @@ mod tests {
         assert_eq!(cfg["allowNetworkAccess"], serde_json::json!(true));
         assert_eq!(cfg["port"], serde_json::json!(7421));
 
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
     }
 
     #[test]

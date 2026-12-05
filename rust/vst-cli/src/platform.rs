@@ -8,7 +8,7 @@ use std::io::IsTerminal;
 /// though it's a perfectly normal GUI-capable session, so the Linux
 /// env-var check would misclassify every local Mac session as headless.
 pub fn has_display() -> bool {
-    has_display_for(cfg!(target_os = "macos"), &EnvReader)
+    has_display_for(cfg!(any(target_os = "macos", target_os = "windows")), &EnvReader)
 }
 
 /// Is stdin a real TTY? Distinguishes a human sitting at a headless Linux

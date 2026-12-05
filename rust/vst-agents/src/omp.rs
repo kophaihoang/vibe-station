@@ -147,7 +147,12 @@ fn link_into_default_store(
         }
         let _ = std::fs::remove_file(&link);
     }
+    #[cfg(unix)]
     let _ = std::os::unix::fs::symlink(&file, &link);
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&file, &link).is_err() {
+        let _ = std::fs::hard_link(&file, &link).or_else(|_| std::fs::copy(&file, &link).map(|_| ()));
+    }
 }
 
 /// The per-session system prompt the daemon writes for every session
@@ -768,7 +773,11 @@ mod tests {
             .join("sessions")
             .join("vst-links")
             .join("1000_abc.jsonl");
+        #[cfg(unix)]
         assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        #[cfg(windows)]
+        assert!(link.exists());
+        assert_eq!(fs::read_to_string(&link).unwrap(), "{}\n");
     }
 
     #[test]
@@ -785,7 +794,13 @@ mod tests {
         let link = omp_default_sessions_root(None)
             .join("vst-links")
             .join("2026-10-22T10-00-00-000Z_abc.jsonl");
+        #[cfg(unix)]
         assert_eq!(fs::read_link(&link).unwrap(), file);
+        #[cfg(windows)]
+        {
+            let _ = &file;
+            assert_eq!(fs::read_to_string(&link).unwrap(), "{}\n");
+        }
         // Idempotent, and a different id (no file) is a no-op.
         link_into_default_store(&cwd, "s1", "abc", None);
         link_into_default_store(&cwd, "s1", "missing", None);
@@ -797,7 +812,13 @@ mod tests {
         let moved_file = moved_dir.join("2026-10-22T10-00-00-000Z_abc.jsonl");
         fs::write(&moved_file, "{}\n").unwrap();
         link_into_default_store(&moved, "s1", "abc", None);
+        #[cfg(unix)]
         assert_eq!(fs::read_link(&link).unwrap(), moved_file);
+        #[cfg(windows)]
+        {
+            let _ = &moved_file;
+            assert!(link.exists());
+        }
         for d in [home, cwd, moved] {
             fs::remove_dir_all(d).unwrap();
         }
@@ -853,7 +874,13 @@ mod tests {
         // A real file omp wrote at the link path is left untouched.
         fs::write(links.join(name), "REAL").unwrap();
         // A dangling link from a deleted worktree is pruned.
+        #[cfg(unix)]
         std::os::unix::fs::symlink(cwd.join("gone.jsonl"), links.join("old_x.jsonl")).unwrap();
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_file(
+            cwd.join("gone.jsonl"),
+            links.join("old_x.jsonl"),
+        );
 
         link_into_default_store(&cwd, "s1", "abc", None);
         assert_eq!(fs::read_to_string(links.join(name)).unwrap(), "REAL");
@@ -905,7 +932,10 @@ mod tests {
             &args[0..4],
             ["--approval-mode", "yolo", "--allow-home", "--session-dir"]
         );
-        assert_eq!(args[4], "/w/.vibe-station/omp-sessions/s1");
+        assert_eq!(
+            std::path::PathBuf::from(&args[4]),
+            Path::new("/w").join(".vibe-station").join("omp-sessions").join("s1")
+        );
         assert_eq!(&args[5..], ["--model", "anthropic/claude"]);
         assert_eq!(common_args(Path::new("/w"), "s1", Some("")).len(), 5);
     }

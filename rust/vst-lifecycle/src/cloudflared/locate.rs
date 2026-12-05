@@ -42,7 +42,9 @@ pub async fn resolve() -> CloudflaredBinary {
         let override_bin = std::env::var("VST_CLOUDFLARED_BIN").ok();
         let daemon_path = std::env::var("PATH").unwrap_or_default();
         let shell_path = vst_agents::context::effective_path();
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
         find(
             override_bin.as_deref(),
             &daemon_path,

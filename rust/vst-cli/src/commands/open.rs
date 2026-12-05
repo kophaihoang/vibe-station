@@ -54,7 +54,18 @@ pub fn resolve_path(target: Option<&str>) -> String {
                 return t.to_string();
             }
             match p.canonicalize() {
-                Ok(abs) => abs.to_string_lossy().to_string(),
+                Ok(abs) => {
+                    let s = abs.to_string_lossy();
+                    #[cfg(windows)]
+                    let s = s
+                        .strip_prefix(r"\\?\UNC\")
+                        .map(|rest| format!(r"\\{rest}"))
+                        .or_else(|| s.strip_prefix(r"\\?\").map(str::to_string))
+                        .unwrap_or_else(|| s.into_owned());
+                    #[cfg(not(windows))]
+                    let s = s.into_owned();
+                    s
+                }
                 Err(_) => {
                     let cwd = std::env::current_dir().unwrap_or_default();
                     normalize_lexically(&cwd.join(t))

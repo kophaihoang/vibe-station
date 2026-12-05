@@ -4,18 +4,22 @@
 //! Ports `daemon/src/lib/resolveVstPaths.ts` and `daemon/src/lib/harnessSkillDirs.ts`.
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use vst_agents::home::home_dir;
 
+#[cfg(not(windows))]
 const SHELL_PATH_MARKER: &str = "added by vibe-station";
 
+#[cfg(not(windows))]
 struct ShellConfig {
     path: PathBuf,
     line: &'static str,
 }
 
+#[cfg(not(windows))]
 fn shell_configs() -> Vec<ShellConfig> {
     let home = home_dir();
     vec![
@@ -54,7 +58,11 @@ pub fn resolve_vst_cli_bin_source() -> Option<PathBuf> {
     // Try relative to current executable or workspace dev fallback
     if let Ok(exe) = std::env::current_exe() {
         let dir = exe.parent()?;
-        for name in &["vst", "vst-cli"] {
+        #[cfg(windows)]
+        let names = ["vst.exe", "vst-cli.exe"];
+        #[cfg(not(windows))]
+        let names = ["vst", "vst-cli"];
+        for name in &names {
             let candidate = dir.join(name);
             if candidate.exists() {
                 return Some(candidate);
@@ -75,6 +83,9 @@ const VST_SKILL_MD: &str = include_str!("../../../skill/SKILL.md");
 /// ~/.vibe-station/skill/vst/SKILL.md.
 pub async fn setup_vst_environment(vst_home: &Path) {
     let bin_dir = vst_home.join("bin");
+    #[cfg(windows)]
+    let shim_path = bin_dir.join("vst.cmd");
+    #[cfg(not(windows))]
     let shim_path = bin_dir.join("vst");
 
     // ── shim ─────────────────────────────────────────────────────────────
@@ -82,11 +93,19 @@ pub async fn setup_vst_environment(vst_home: &Path) {
         if let Err(e) = (|| -> std::io::Result<()> {
             fs::create_dir_all(&bin_dir)?;
             let src_str = src.to_string_lossy();
-            let shim_content = format!("#!/bin/sh\nexec \"{src_str}\" \"$@\"\n");
-            fs::write(&shim_path, shim_content)?;
-            let mut perms = fs::metadata(&shim_path)?.permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&shim_path, perms)?;
+            #[cfg(windows)]
+            {
+                let shim_content = format!("@echo off\r\n\"{src_str}\" %*\r\n");
+                fs::write(&shim_path, shim_content)?;
+            }
+            #[cfg(not(windows))]
+            {
+                let shim_content = format!("#!/bin/sh\nexec \"{src_str}\" \"$@\"\n");
+                fs::write(&shim_path, shim_content)?;
+                let mut perms = fs::metadata(&shim_path)?.permissions();
+                perms.set_mode(0o755);
+                fs::set_permissions(&shim_path, perms)?;
+            }
             Ok(())
         })() {
             tracing::warn!("[vst] could not write vst shim: {e}");
@@ -123,27 +142,35 @@ fn install_vst_skill(vst_home: &Path) -> std::io::Result<()> {
 /// Idempotently patch shell configuration files (~/.zshrc, ~/.bashrc, etc.)
 /// to ensure ~/.vibe-station/bin is in PATH.
 pub async fn patch_shell_configs(vst_home: &Path) {
-    let sentinel = vst_home.join(".shell-path-installed");
-    if sentinel.exists() {
+    #[cfg(windows)]
+    {
+        let _ = vst_home;
         return;
     }
+    #[cfg(not(windows))]
+    {
+        let sentinel = vst_home.join(".shell-path-installed");
+        if sentinel.exists() {
+            return;
+        }
 
-    for cfg in shell_configs() {
-        if cfg.path.exists() {
-            if let Ok(content) = fs::read_to_string(&cfg.path) {
-                if content.contains(SHELL_PATH_MARKER) {
-                    continue;
+        for cfg in shell_configs() {
+            if cfg.path.exists() {
+                if let Ok(content) = fs::read_to_string(&cfg.path) {
+                    if content.contains(SHELL_PATH_MARKER) {
+                        continue;
+                    }
+                    let mut new_content = content;
+                    new_content.push_str(cfg.line);
+                    let _ = fs::write(&cfg.path, new_content);
                 }
-                let mut new_content = content;
-                new_content.push_str(cfg.line);
-                let _ = fs::write(&cfg.path, new_content);
             }
         }
-    }
 
-    // Write sentinel
-    let _ = fs::create_dir_all(vst_home);
-    let _ = fs::write(sentinel, "installed\n");
+        // Write sentinel
+        let _ = fs::create_dir_all(vst_home);
+        let _ = fs::write(sentinel, "installed\n");
+    }
 }
 
 /// Make the daemon's own `PATH` the effective PATH (daemon PATH + the user's
@@ -172,7 +199,7 @@ pub fn adopt_effective_path() {
     if effective.is_empty() || effective == current {
         return;
     }
-    let count = |p: &str| p.split(':').filter(|d| !d.is_empty()).count();
+    let count = |p: &str| std::env::split_paths(p).filter(|d| !d.as_os_str().is_empty()).count();
     std::env::set_var("PATH", &effective);
     tracing::info!(
         "[vst] daemon PATH extended from {} to {} dirs (tmux: {})",
@@ -254,13 +281,36 @@ enum HarnessLinkSkip {
 /// missing (including the parent dir); migrates a real directory that holds a
 /// daemon-written `SKILL.md`; declines to touch a user-owned real directory or
 /// a symlink pointing somewhere other than `target`.
+#[cfg(windows)]
+fn create_dir_link(target: &Path, link: &Path) -> std::io::Result<()> {
+    let out = std::process::Command::new("cmd.exe")
+        .arg("/d")
+        .arg("/c")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+fn create_dir_link(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
 fn ensure_harness_skill_link(dir: &Path, target: &Path) -> Result<(), HarnessLinkSkip> {
     let link = dir.join("vst");
     match fs::symlink_metadata(&link) {
         Err(_) => {
             fs::create_dir_all(dir).map_err(|e| HarnessLinkSkip::Io(e.to_string()))?;
-            std::os::unix::fs::symlink(target, &link)
-                .map_err(|e| HarnessLinkSkip::Io(e.to_string()))?;
+            create_dir_link(target, &link).map_err(|e| HarnessLinkSkip::Io(e.to_string()))?;
             Ok(())
         }
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -278,7 +328,7 @@ fn ensure_harness_skill_link(dir: &Path, target: &Path) -> Result<(), HarnessLin
                 // so the dir is removed first; by then the link already exists.
                 let tmp_link = dir.join(".vst-skill-link.tmp");
                 let _ = fs::remove_file(&tmp_link);
-                std::os::unix::fs::symlink(target, &tmp_link)
+                create_dir_link(target, &tmp_link)
                     .map_err(|e| HarnessLinkSkip::Io(e.to_string()))?;
                 fs::remove_dir_all(&link).map_err(|e| HarnessLinkSkip::Io(e.to_string()))?;
                 fs::rename(&tmp_link, &link).map_err(|e| HarnessLinkSkip::Io(e.to_string()))?;
@@ -343,23 +393,32 @@ mod tests {
 
         // Different bytes → rewritten.
         fs::write(&dest, "stale\n").unwrap();
+        #[cfg(unix)]
         let rewritten_inode = inode_of(&dest);
         install_vst_skill(vst_home).unwrap();
         assert_eq!(fs::read_to_string(&dest).unwrap(), VST_SKILL_MD);
-        let current_inode = inode_of(&dest);
-        assert_ne!(
-            rewritten_inode, current_inode,
-            "rewrite must swap in the tmp+rename file"
-        );
+        #[cfg(unix)]
+        {
+            let current_inode = inode_of(&dest);
+            assert_ne!(
+                rewritten_inode, current_inode,
+                "rewrite must swap in the tmp+rename file"
+            );
 
-        // Identical bytes → left alone (same inode, no tmp left behind).
-        let before_inode = current_inode;
-        install_vst_skill(vst_home).unwrap();
-        assert_eq!(
-            inode_of(&dest),
-            before_inode,
-            "must not rewrite when bytes match"
-        );
+            // Identical bytes → left alone (same inode, no tmp left behind).
+            let before_inode = current_inode;
+            install_vst_skill(vst_home).unwrap();
+            assert_eq!(
+                inode_of(&dest),
+                before_inode,
+                "must not rewrite when bytes match"
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            install_vst_skill(vst_home).unwrap();
+            assert_eq!(fs::read_to_string(&dest).unwrap(), VST_SKILL_MD);
+        }
         assert!(!dest.with_extension("tmp").exists());
     }
 
@@ -376,7 +435,7 @@ mod tests {
         ensure_harness_skill_link(&harness, &target).unwrap();
         let meta = fs::symlink_metadata(&link).unwrap();
         assert!(meta.file_type().is_symlink(), "must be a directory symlink");
-        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert!(link_points_at(&link, &target));
         // Symlink resolves to the real install.
         assert!(link.join("SKILL.md").exists());
     }
@@ -415,7 +474,7 @@ mod tests {
         let harness = tmp.path().join("claude").join("skills");
         let link = harness.join("vst");
         fs::create_dir_all(&harness).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        create_dir_link(&elsewhere, &link).unwrap();
 
         let result = ensure_harness_skill_link(&harness, &target);
         assert_eq!(
@@ -423,7 +482,7 @@ mod tests {
             Err(HarnessLinkSkip::LinkElsewhere),
             "link pointing elsewhere must be left alone"
         );
-        assert_eq!(fs::read_link(&link).unwrap(), elsewhere);
+        assert!(link_points_at(&link, &elsewhere));
     }
 
     #[test]
@@ -436,14 +495,14 @@ mod tests {
         let harness = tmp.path().join("claude").join("skills");
         let link = harness.join("vst");
         fs::create_dir_all(&harness).unwrap();
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        create_dir_link(&target, &link).unwrap();
 
         ensure_harness_skill_link(&harness, &target).unwrap();
         assert!(fs::symlink_metadata(&link)
             .unwrap()
             .file_type()
             .is_symlink());
-        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert!(link_points_at(&link, &target));
     }
 
     #[test]
@@ -469,7 +528,7 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
-        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert!(link_points_at(&link, &target));
         assert!(link.join("SKILL.md").exists());
     }
 
@@ -491,7 +550,7 @@ mod tests {
                 .unwrap()
                 .file_type()
                 .is_symlink());
-            assert_eq!(fs::read_link(&link).unwrap(), target);
+            assert!(link_points_at(&link, &target));
         }
     }
 
@@ -535,6 +594,7 @@ mod tests {
         assert!(link.join("NOTES.md").exists());
     }
 
+    #[cfg(unix)]
     fn inode_of(path: &Path) -> u64 {
         use std::os::unix::fs::MetadataExt;
         fs::metadata(path).unwrap().ino()

@@ -278,7 +278,6 @@ pub(crate) async fn download_verified_with(
 
 /// Create the parent dir (0700) and remove any previous `dest`.
 fn prepare_dest(dest: &Path) -> Result<(), UpdateError> {
-    use std::os::unix::fs::DirBuilderExt;
     let werr = |e: std::io::Error| {
         install_err(
             super::replace::io_reason(&e),
@@ -286,11 +285,17 @@ fn prepare_dest(dest: &Path) -> Result<(), UpdateError> {
         )
     };
     if let Some(parent) = dest.parent() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .map_err(werr)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(werr)?;
+        }
+        #[cfg(not(unix))]
+        std::fs::create_dir_all(parent).map_err(werr)?;
     }
     match std::fs::remove_file(dest) {
         Ok(()) => Ok(()),
@@ -322,10 +327,11 @@ async fn stream_to_file(
         ));
     }
     let total = resp.content_length().filter(|n| *n > 0);
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts
         .open(dest)
         .await
         .map_err(werr)?;

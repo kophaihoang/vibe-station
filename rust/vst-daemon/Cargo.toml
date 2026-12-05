@@ -57,6 +57,8 @@ semver = "1"
 # Install primitives: gzip + tar extraction (no C deps; `tar` drops xattr).
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [features]

@@ -31,7 +31,7 @@ use crate::uri::{path_to_uri, uri_to_path};
 pub fn is_sensitive_path(path: &Path, vst_home: Option<&Path>) -> bool {
     let home: PathBuf = match vst_home {
         Some(vh) => vh.to_path_buf(),
-        None => match std::env::var_os("HOME") {
+        None => match std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             Some(h) if !h.is_empty() => PathBuf::from(h).join(".vibe-station"),
             _ => PathBuf::from("/.vibe-station-unset"),
         },

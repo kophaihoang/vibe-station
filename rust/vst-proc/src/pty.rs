@@ -458,8 +458,38 @@ pub fn spawn_child(opts: SpawnChildOptions) -> Result<PtyHandle, ProcError> {
         pixel_height: 0,
     })?;
 
-    let mut cmd = portable_pty::CommandBuilder::new(&opts.command);
-    cmd.args(&opts.args);
+    #[cfg(windows)]
+    let mut cmd = {
+        let env_path = opts
+            .env
+            .get("PATH")
+            .map(std::ffi::OsString::from)
+            .or_else(|| std::env::var_os("PATH"));
+        let resolved = crate::path_lookup::which_in(&opts.command, env_path.as_deref())
+            .unwrap_or_else(|| PathBuf::from(&opts.command));
+        let is_batch = resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+        if is_batch {
+            let mut c = portable_pty::CommandBuilder::new("cmd.exe");
+            c.arg("/d");
+            c.arg("/c");
+            c.arg(resolved);
+            c.args(&opts.args);
+            c
+        } else {
+            let mut c = portable_pty::CommandBuilder::new(resolved);
+            c.args(&opts.args);
+            c
+        }
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = portable_pty::CommandBuilder::new(&opts.command);
+        c.args(&opts.args);
+        c
+    };
     if !opts.cwd.as_os_str().is_empty() {
         cmd.cwd(&opts.cwd);
     }

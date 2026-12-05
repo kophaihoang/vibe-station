@@ -46,10 +46,14 @@ pub fn compute_etag(content: &[u8]) -> String {
 /// the open fd, and read at most `HARD_LIMIT + 1` bytes however the file grows.
 fn read_bounded(abs_path: &Path) -> Result<(Vec<u8>, u64), FileServingError> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let file = opts
         .open(abs_path)
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {

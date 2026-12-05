@@ -18,9 +18,12 @@ pub struct Paths {
 
 impl Default for Paths {
     fn default() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
         Self {
-            vst_home: PathBuf::from(home).join(".vibe-station"),
+            vst_home: home.join(".vibe-station"),
         }
     }
 }

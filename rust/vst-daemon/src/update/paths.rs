@@ -11,7 +11,7 @@ use crate::lock::{try_lock, LockWait};
 /// `~/.vibe-station`, or `None` when `$HOME` is unset (the CLI refuses rather
 /// than writing under `./`).
 pub fn vst_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")?;
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     Some(vst_git::paths::Paths::default_home().vst_home().clone())
 }
 

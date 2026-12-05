@@ -30,15 +30,17 @@ fn dot(name: &str, suffix: &str) -> String {
 /// Map a post-download write error to the same reasons preflight uses:
 /// ENOSPC -> `DiskFull`, EACCES/EPERM/EROFS -> `PermissionDenied`.
 pub(crate) fn io_reason(e: &io::Error) -> UpdateReason {
-    // `ErrorKind::StorageFull`/`ReadOnlyFilesystem` need a newer MSRV than
-    // this workspace pins, so match the raw errno instead.
+    #[cfg(unix)]
     if e.raw_os_error() == Some(libc::ENOSPC) {
-        UpdateReason::DiskFull
+        return UpdateReason::DiskFull;
     } else if e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(libc::EROFS) {
-        UpdateReason::PermissionDenied
-    } else {
-        UpdateReason::WriteFailed
+        return UpdateReason::PermissionDenied;
     }
+    #[cfg(not(unix))]
+    if e.kind() == io::ErrorKind::PermissionDenied {
+        return UpdateReason::PermissionDenied;
+    }
+    UpdateReason::WriteFailed
 }
 
 fn io_err(what: &str, e: &io::Error) -> UpdateError {
@@ -66,8 +68,16 @@ fn ordered_names(new_files: &[PathBuf]) -> Vec<String> {
 }
 
 fn set_exec(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 /// Hardlink `src` to `dst` (pinning the old inode), falling back to a copy.
@@ -245,7 +255,7 @@ pub fn replace_single(path: &Path, new_file: &Path) -> Result<(), UpdateError> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

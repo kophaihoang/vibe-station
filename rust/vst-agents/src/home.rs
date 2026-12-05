@@ -29,9 +29,10 @@ pub fn home_dir() -> PathBuf {
     {
         return h;
     }
-    std::env::var("HOME")
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Whether a test override is active (production never sets one).
@@ -92,9 +93,12 @@ mod env_dir_tests {
 
     #[test]
     fn absolute_wins_else_default_under_home() {
-        let home = Path::new("/home/u");
+        #[cfg(windows)]
+        let (home, abs) = (Path::new(r"C:\home\u"), r"C:\x\cfg");
+        #[cfg(not(windows))]
+        let (home, abs) = (Path::new("/home/u"), "/x/cfg");
         let d = |v: Option<&str>| dir_from_env(v.map(OsString::from), home, ".claude");
-        assert_eq!(d(Some("/x/cfg")), PathBuf::from("/x/cfg"));
+        assert_eq!(d(Some(abs)), PathBuf::from(abs));
         assert_eq!(d(Some("rel/cfg")), home.join(".claude"));
         assert_eq!(d(Some("")), home.join(".claude"));
         assert_eq!(d(None), home.join(".claude"));

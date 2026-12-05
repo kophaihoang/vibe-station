@@ -66,8 +66,8 @@ pub async fn deb_download(
     progress: &(dyn Fn(InstallStage, u8) + Send + Sync),
     cancel: Arc<CancelToken>,
 ) -> Result<(PathBuf, Vec<ManualStep>), UpdateError> {
-    let downloads_dir = std::env::var("HOME")
-        .ok()
+    let downloads_dir = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(|h| PathBuf::from(h).join("Downloads"))
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| ctx.vst_home.join("downloads"));

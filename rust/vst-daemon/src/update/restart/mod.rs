@@ -9,7 +9,10 @@ pub use shutdown::{prepare_restart, RestartCtx};
 
 use std::ffi::OsString;
 use std::fs::File;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -44,9 +47,26 @@ pub fn exec_successor(exe: &Path, args: &[OsString], nonce: &str, port: u16) -> 
         cmd.env(ENV_RESTART_NONCE, nonce);
     }
 
-    let err = cmd.exec();
-    tracing::error!(%err, exe = ?exe, "failed to exec successor daemon");
-    std::process::exit(1);
+    #[cfg(unix)]
+    {
+        let err = cmd.exec();
+        tracing::error!(%err, exe = ?exe, "failed to exec successor daemon");
+        std::process::exit(1);
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW);
+        match cmd.spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(err) => {
+                tracing::error!(%err, exe = ?exe, "failed to spawn successor daemon");
+                std::process::exit(1);
+            }
+        }
+    }
 }
 
 /// The restart handoff variables a successor was exec'd with.
@@ -215,10 +235,28 @@ mod tests {
         assert_eq!(e.port, Some(5555));
         assert!(std::env::var("VST_RESTART_NONCE").is_err());
         assert!(std::env::var("VST_RESTART_PORT").is_err());
-        let child = Command::new("sh")
-            .args(["-c", "echo \"[$VST_RESTART_NONCE$VST_RESTART_PORT]\""])
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&child.stdout).trim(), "[]");
+        #[cfg(windows)]
+        {
+            let child = Command::new("cmd.exe")
+                .args([
+                    "/d",
+                    "/c",
+                    "echo [%VST_RESTART_NONCE%%VST_RESTART_PORT%]",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&child.stdout).trim(),
+                "[%VST_RESTART_NONCE%%VST_RESTART_PORT%]"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            let child = Command::new("sh")
+                .args(["-c", "echo \"[$VST_RESTART_NONCE$VST_RESTART_PORT]\""])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&child.stdout).trim(), "[]");
+        }
     }
 }

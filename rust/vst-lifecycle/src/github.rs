@@ -246,13 +246,16 @@ pub fn classify_remote(remote_url: &str) -> RemoteClass {
 }
 
 fn read_ssh_config() -> (Option<String>, String) {
-    match std::env::var("HOME") {
-        Ok(home) => {
+    match std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| h.to_string_lossy().into_owned())
+    {
+        Some(home) => {
             let ssh_dir = format!("{home}/.ssh");
             let text = std::fs::read_to_string(format!("{ssh_dir}/config")).ok();
             (text, ssh_dir)
         }
-        Err(_) => (None, String::new()),
+        None => (None, String::new()),
     }
 }
 
@@ -339,7 +342,10 @@ fn parse_ssh_config_for_host(text: &str, alias: &str, ssh_dir: &str) -> Option<S
             "include" => {
                 for inc in value.split_whitespace() {
                     let inc_path = if let Some(rel) = inc.strip_prefix("~/") {
-                        let home = std::env::var("HOME").unwrap_or_default();
+                        let home = std::env::var_os("HOME")
+                            .or_else(|| std::env::var_os("USERPROFILE"))
+                            .map(|h| h.to_string_lossy().into_owned())
+                            .unwrap_or_default();
                         format!("{home}/{rel}")
                     } else if inc.starts_with('/') {
                         inc.to_string()

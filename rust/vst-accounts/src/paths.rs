@@ -185,38 +185,50 @@ pub fn refusal_for(
 /// character anywhere: `Sensitive`.
 #[must_use]
 pub fn case_rule_of(dir: &Path) -> CaseRule {
-    use std::os::unix::fs::MetadataExt;
-    let mut cur = dir;
-    loop {
-        if let Some(name) = cur.file_name().and_then(|n| n.to_str()) {
-            let swapped: String = name
-                .chars()
-                .map(|c| {
-                    if c.is_lowercase() {
-                        c.to_uppercase().collect::<String>()
-                    } else if c.is_uppercase() {
-                        c.to_lowercase().collect::<String>()
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mut cur = dir;
+        loop {
+            if let Some(name) = cur.file_name().and_then(|n| n.to_str()) {
+                let swapped: String = name
+                    .chars()
+                    .map(|c| {
+                        if c.is_lowercase() {
+                            c.to_uppercase().collect::<String>()
+                        } else if c.is_uppercase() {
+                            c.to_lowercase().collect::<String>()
+                        } else {
+                            c.to_string()
+                        }
+                    })
+                    .collect();
+                if swapped != name {
+                    let sibling = cur.with_file_name(swapped);
+                    let same = match (fs::symlink_metadata(cur), fs::symlink_metadata(sibling)) {
+                        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+                        _ => false,
+                    };
+                    return if same {
+                        CaseRule::Insensitive
                     } else {
-                        c.to_string()
-                    }
-                })
-                .collect();
-            if swapped != name {
-                let sibling = cur.with_file_name(swapped);
-                let same = match (fs::symlink_metadata(cur), fs::symlink_metadata(sibling)) {
-                    (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-                    _ => false,
-                };
-                return if same {
-                    CaseRule::Insensitive
-                } else {
-                    CaseRule::Sensitive
-                };
+                        CaseRule::Sensitive
+                    };
+                }
+            }
+            match cur.parent() {
+                Some(p) => cur = p,
+                None => return CaseRule::Sensitive,
             }
         }
-        match cur.parent() {
-            Some(p) => cur = p,
-            None => return CaseRule::Sensitive,
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        if cfg!(windows) {
+            CaseRule::Insensitive
+        } else {
+            CaseRule::Sensitive
         }
     }
 }

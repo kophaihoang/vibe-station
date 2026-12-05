@@ -51,13 +51,18 @@ fn entry_name(path: &Path) -> Result<Option<String>, UpdateError> {
 /// Returns the written files (sorted). Errors on unsafe paths, invalid file
 /// names, more than 32 entries, more than 1 GiB unpacked, or no `vst` binary.
 pub fn extract_archive(tar_gz: &Path, out_dir: &Path) -> Result<Vec<PathBuf>, UpdateError> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let io = |e: std::io::Error| bad(format!("cannot extract archive: {e}"));
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(out_dir)
-        .map_err(io)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(out_dir)
+            .map_err(io)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(out_dir).map_err(io)?;
     let mut archive = tar::Archive::new(GzDecoder::new(File::open(tar_gz).map_err(io)?));
     let mut written: Vec<PathBuf> = Vec::new();
     let (mut count, mut total) = (0usize, 0u64);
@@ -88,12 +93,14 @@ pub fn extract_archive(tar_gz: &Path, out_dir: &Path) -> Result<Vec<PathBuf>, Up
         if written.contains(&dest) {
             continue;
         }
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o755)
-            .open(&dest)
-            .map_err(io)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o755);
+        }
+        let mut out = opts.open(&dest).map_err(io)?;
         // `take` guards against a header that understates the real size.
         let copied = std::io::copy(&mut entry.by_ref().take(MAX_UNPACKED), &mut out).map_err(io)?;
         if copied != entry.size() {

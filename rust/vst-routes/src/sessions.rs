@@ -1585,8 +1585,15 @@ impl SessionRoutes {
                 })
                 .map_err(|e| e.to_string())
         } else {
+            #[cfg(windows)]
+            let shell_cmd = vst_proc::path_lookup::which("pwsh")
+                .or_else(|| vst_proc::path_lookup::which("powershell"))
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "powershell.exe".to_string());
+            #[cfg(not(windows))]
+            let shell_cmd = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
             let handle = spawn_child(SpawnChildOptions {
-                command: std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string()),
+                command: shell_cmd,
                 args: vec![],
                 cwd,
                 env: HashMap::new(),
@@ -6980,7 +6987,20 @@ pub struct SpawnSessionOpts<'a> {
 /// sh). Every plugin's `shell_line` starts with the binary name, so `exec` is
 /// safe (plan Research).
 fn shell_command_parts(line: &str) -> Vec<String> {
-    vec!["sh".into(), "-c".into(), format!("exec {line}")]
+    #[cfg(windows)]
+    {
+        vec![
+            "powershell.exe".into(),
+            "-NoLogo".into(),
+            "-NoProfile".into(),
+            "-Command".into(),
+            line.to_string(),
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        vec!["sh".into(), "-c".into(), format!("exec {line}")]
+    }
 }
 
 /// `spawnSession` / `spawnDirectSession` orchestration from `services/spawn.ts`.
@@ -8309,6 +8329,7 @@ mod tests {
         assert_eq!(pick_resume_model(Some("provider/x"), None, false), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn shell_command_parts_uses_c_not_lc_and_execs() {
         let parts = shell_command_parts("pi --x");

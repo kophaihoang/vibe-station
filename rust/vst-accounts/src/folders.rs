@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -60,9 +61,14 @@ pub fn create_managed_dir(
         slug
     };
     let parent = root.join(cli);
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true).mode(DIR_MODE);
-    builder.create(&parent)?;
+    #[cfg(unix)]
+    {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(DIR_MODE);
+        builder.create(&parent)?;
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(&parent)?;
     for n in 1..=MAX_SUFFIX {
         let name = if n == 1 {
             base.clone()
@@ -84,10 +90,17 @@ pub fn create_managed_dir(
 
 /// Create one leaf folder (non-recursive, mode 0700) and pin its mode.
 fn make_leaf(dir: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.mode(DIR_MODE);
-    builder.create(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(DIR_MODE))
+    #[cfg(unix)]
+    {
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(DIR_MODE);
+        builder.create(dir)?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(DIR_MODE))
+    }
+    #[cfg(not(unix))]
+    {
+        fs::DirBuilder::new().create(dir)
+    }
 }
 
 /// True iff `dir` is exactly `<root>/<cli>/<name>` (path-only; the dir need not exist).
@@ -139,12 +152,17 @@ pub fn remove_managed_dir(root: &Path, cli: &str, dir: &Path) -> io::Result<bool
 /// Propagates any filesystem error from creating or chmod-ing the folder.
 pub fn create_account_dir(root: &Path, cli: &str, id: &str) -> io::Result<PathBuf> {
     let dir = account_dir(root, cli, id);
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true).mode(DIR_MODE);
-    builder.create(&dir)?;
-    // `mode()` on DirBuilder only applies to directories it creates; an
-    // existing dir keeps its mode, so set it explicitly.
-    fs::set_permissions(&dir, fs::Permissions::from_mode(DIR_MODE))?;
+    #[cfg(unix)]
+    {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(DIR_MODE);
+        builder.create(&dir)?;
+        // `mode()` on DirBuilder only applies to directories it creates; an
+        // existing dir keeps its mode, so set it explicitly.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(DIR_MODE))?;
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(&dir)?;
     Ok(dir)
 }
 
@@ -198,7 +216,31 @@ fn link_one(dir: &Path, source: &Path) {
     if target.symlink_metadata().is_ok() {
         return;
     }
-    if let Err(e) = symlink(source, &target) {
+    #[cfg(unix)]
+    let res = symlink(source, &target);
+    #[cfg(windows)]
+    let res = if source.is_dir() {
+        std::process::Command::new("cmd.exe")
+            .arg("/d")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&target)
+            .arg(source)
+            .output()
+            .and_then(|o| {
+                if o.status.success() {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(
+                        String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                    ))
+                }
+            })
+    } else {
+        std::os::windows::fs::symlink_file(source, &target)
+    };
+    if let Err(e) = res {
         tracing::warn!(
             source = %source.display(),
             target = %target.display(),

@@ -257,6 +257,7 @@ async fn run_identity_times_out_and_kills() {
     assert_eq!(identity, AccountIdentity::default(), "timed out = unknown");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn run_identity_caps_stdout() {
     // ~200 KB of output; the parser only ever sees the cap.
@@ -278,6 +279,7 @@ async fn run_identity_caps_stdout() {
     assert_eq!(bytes as u64, IDENTITY_MAX_STDOUT, "stdout is capped");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn run_identity_falls_back_to_stderr() {
     let plugin = FakePlugin::with(
@@ -288,6 +290,7 @@ async fn run_identity_falls_back_to_stderr() {
     assert_eq!(identity.email.as_deref(), Some("2bytes"));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn run_identity_removes_unset_vars() {
     // The account env sets LEAKED=1; the unset list must win over it. The fake

@@ -36,7 +36,9 @@ pub enum Located {
 
 pub fn locate() -> Located {
     let daemon_path = std::env::var("PATH").unwrap_or_default();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
     locate_in(
         &daemon_path,
         vst_agents::context::effective_path,
@@ -146,10 +148,28 @@ pub fn locate_in(
 }
 
 fn find_in_path(path: &str) -> Option<PathBuf> {
-    path.split(':')
-        .filter(|d| d.starts_with('/'))
-        .map(|d| Path::new(d).join("tailscale"))
-        .find(|p| is_executable(p))
+    #[cfg(windows)]
+    {
+        for dir in std::env::split_paths(path) {
+            if !dir.is_absolute() {
+                continue;
+            }
+            for name in ["tailscale.exe", "tailscale"] {
+                let p = dir.join(name);
+                if is_executable(&p) {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        path.split(':')
+            .filter(|d| d.starts_with('/'))
+            .map(|d| Path::new(d).join("tailscale"))
+            .find(|p| is_executable(p))
+    }
 }
 
 #[cfg(unix)]

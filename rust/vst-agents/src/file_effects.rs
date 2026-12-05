@@ -112,7 +112,7 @@ fn shell_effects(call: &MergedToolCall) -> Vec<FileEffect> {
         .get("cwd")
         .and_then(Value::as_str)
         .map(std::path::Path::new)
-        .filter(|p| p.is_absolute());
+        .filter(|p| p.is_absolute() || p.to_str().is_some_and(|s| s.starts_with('/')));
     shell_file_effects(command, cwd)
 }
 

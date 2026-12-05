@@ -12,6 +12,7 @@ use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
 use tokio::fs;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+#[cfg(not(windows))]
 use vst_proc::sq;
 use vst_types::{
     rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta, Channel,
@@ -32,6 +33,7 @@ use crate::plugin::{
 /// per-session pending-uploads dir has pointer files, prints the attached paths
 /// to stdout (which codex feeds to the model as context) and deletes the
 /// pointers. Otherwise it is a silent no-op that exits 0.
+#[cfg(not(windows))]
 const VIBE_UPLOADS_SCRIPT: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
 token="${VST_SPAWN_TOKEN:-}"
@@ -54,6 +56,7 @@ done
 /// codex thread id so the daemon can resume exactly THIS conversation (two codex
 /// agents in one worktree each get their own). Codex passes `session_id` (the
 /// thread id) as JSON on stdin; no `jq` needed in the sandbox/image.
+#[cfg(not(windows))]
 const VIBE_RECORDER_SCRIPT: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
 token="${VST_SPAWN_TOKEN:-}"
@@ -63,6 +66,40 @@ id=$(sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$root/.vibe-station/agent-chat-ids"
 printf '%s' "$id" > "$root/.vibe-station/agent-chat-ids/$token"
+"#;
+
+#[cfg(windows)]
+const VIBE_UPLOADS_MJS: &str = r#"import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+const token = process.env.VST_SPAWN_TOKEN || "";
+if (!token) process.exit(0);
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const dir = path.join(root, ".vibe-station", "pending-uploads", token);
+if (!fs.existsSync(dir)) process.exit(0);
+const files = fs.readdirSync(dir).map(f => path.join(dir, f)).filter(p => fs.statSync(p).isFile());
+if (!files.length) process.exit(0);
+console.log("The user attached the following file(s) via the vibe-station UI — read them with your shell/file tools if relevant to the request:");
+for (const f of files) {
+  console.log("- " + fs.readFileSync(f, "utf8").trim());
+  try { fs.unlinkSync(f); } catch {}
+}
+"#;
+
+#[cfg(windows)]
+const VIBE_RECORDER_MJS: &str = r#"import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+const token = process.env.VST_SPAWN_TOKEN || "";
+if (!token) process.exit(0);
+const raw = fs.readFileSync(0, "utf8");
+let id = "";
+try { id = JSON.parse(raw).session_id || ""; } catch {}
+if (!id) process.exit(0);
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const dir = path.join(root, ".vibe-station", "agent-chat-ids");
+fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(path.join(dir, token), String(id));
 "#;
 
 /// Ensure a gitignore entry is present (best-effort, mirrors `ensureGitignoreEntry`).
@@ -104,20 +141,28 @@ async fn write_mode_755(path: &PathBuf, content: &str) {
 /// `UserPromptSubmit` hooks from `~/.codex/config.toml` do not run in
 /// vst-launched sessions. Merging would mean parsing the user's TOML here.
 fn hook_config_overrides(cwd: &std::path::Path) -> Vec<String> {
-    [
+    #[cfg(windows)]
+    let pairs = [
+        ("SessionStart", "vibe-recorder.mjs"),
+        ("UserPromptSubmit", "vibe-uploads.mjs"),
+    ];
+    #[cfg(not(windows))]
+    let pairs = [
         ("SessionStart", "vibe-recorder.sh"),
         ("UserPromptSubmit", "vibe-uploads.sh"),
-    ]
-    .iter()
-    .map(|(event, script)| {
-        let path = cwd.join(".codex").join(script);
-        let escaped = path
-            .to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"");
-        format!("hooks.{event}=[{{hooks=[{{type=\"command\",command=\"{escaped}\"}}]}}]")
-    })
-    .collect()
+    ];
+    pairs
+        .iter()
+        .map(|(event, script)| {
+            let path = cwd.join(".codex").join(script);
+            #[cfg(windows)]
+            let raw_cmd = format!("node \"{}\"", path.to_string_lossy());
+            #[cfg(not(windows))]
+            let raw_cmd = path.to_string_lossy().into_owned();
+            let escaped = raw_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("hooks.{event}=[{{hooks=[{{type=\"command\",command=\"{escaped}\"}}]}}]")
+        })
+        .collect()
 }
 
 /// `<cwd>/.vibe-station/agent-chat-ids/<sessionId>` — written by the SessionStart hook.
@@ -222,9 +267,18 @@ impl AgentPlugin for CodexPlugin {
 
             // The scripts only; they are registered per-launch via `-c` (see
             // `hook_config_overrides`), not through a hooks.json file.
-            let script = codex_dir.join("vibe-uploads.sh");
-            write_mode_755(&script, VIBE_UPLOADS_SCRIPT).await;
-            write_mode_755(&codex_dir.join("vibe-recorder.sh"), VIBE_RECORDER_SCRIPT).await;
+            #[cfg(windows)]
+            {
+                let script = codex_dir.join("vibe-uploads.mjs");
+                write_mode_755(&script, VIBE_UPLOADS_MJS).await;
+                write_mode_755(&codex_dir.join("vibe-recorder.mjs"), VIBE_RECORDER_MJS).await;
+            }
+            #[cfg(not(windows))]
+            {
+                let script = codex_dir.join("vibe-uploads.sh");
+                write_mode_755(&script, VIBE_UPLOADS_SCRIPT).await;
+                write_mode_755(&codex_dir.join("vibe-recorder.sh"), VIBE_RECORDER_SCRIPT).await;
+            }
 
             let _ = ensure_gitignore_entry(root.join(".gitignore"), ".codex/").await;
             let _ = ensure_gitignore_entry(root.join(".gitignore"), ".vibe-station/").await;
@@ -284,57 +338,76 @@ impl AgentPlugin for CodexPlugin {
         if input.task_prompt.is_none() && input.system_prompt.is_empty() {
             return ComposePromptResult::default();
         }
-        let mut shell_line = "codex --no-daemon --no-alt-screen --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust".to_string();
-        for value in hook_config_overrides(&input.launch_cfg.ctx.cwd) {
-            shell_line.push_str(&format!(" -c {}", sq(&value)));
-        }
-        // The system prompt goes in as developer instructions, out of band (like
-        // claude's --system-prompt), so it never appears as — or merges into — the
-        // user's first message in the conversation.
-        //
-        // Passed as `"$(cat <file>)"`, expanded by `sh` AFTER tmux receives the
-        // command: the prompt (base + mode context + the project's AGENTS.md) can
-        // exceed tmux's ~16 KB command limit if it were inlined.
-        if !input.system_prompt.is_empty() {
-            let instructions_file = PathBuf::from(&input.system_prompt_file)
-                .parent()
-                .map(|p| p.join("developer_instructions.txt"))
-                .unwrap_or_else(|| PathBuf::from("developer_instructions.txt"));
-            // Skip the flag on a write failure: `-c ""` would be a broken override.
-            if std::fs::write(
-                &instructions_file,
-                developer_instructions_override(&input.system_prompt),
-            )
-            .is_ok()
-            {
-                shell_line.push_str(&format!(
-                    " -c \"$(cat {})\"",
-                    sq(&instructions_file.to_string_lossy())
-                ));
+        #[cfg(windows)]
+        {
+            let mut args = Vec::new();
+            if !input.system_prompt.is_empty() {
+                args.push("-c".to_string());
+                args.push(developer_instructions_override(&input.system_prompt));
             }
+            if let Some(task) = &input.task_prompt {
+                args.push(task.clone());
+            }
+            return ComposePromptResult {
+                use_shell: false,
+                launch_args: (!args.is_empty()).then_some(args),
+                ..Default::default()
+            };
         }
-        if let Some(id) = resumable_chat_id(
-            input.launch_cfg.session.agent_chat_id.as_deref(),
-            None,
-            input.launch_cfg.account_dir.as_deref(),
-        ) {
-            shell_line.push_str(&format!(" resume {}", sq(&id)));
-        }
-        if let Some(model) = &input.launch_cfg.model {
-            shell_line.push_str(&format!(" -m {}", sq(model)));
-        }
-        if let Some(task) = &input.task_prompt {
-            let task_file = PathBuf::from(&input.system_prompt_file)
-                .parent()
-                .map(|p| p.join("task_prompt.txt"))
-                .unwrap_or_else(|| PathBuf::from("task_prompt.txt"));
-            let _ = std::fs::write(&task_file, task);
-            shell_line.push_str(&format!(" \"$(cat {})\"", sq(&task_file.to_string_lossy())));
-        }
-        ComposePromptResult {
-            use_shell: true,
-            shell_line: Some(shell_line),
-            ..Default::default()
+        #[cfg(not(windows))]
+        {
+            let mut shell_line = "codex --no-daemon --no-alt-screen --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust".to_string();
+            for value in hook_config_overrides(&input.launch_cfg.ctx.cwd) {
+                shell_line.push_str(&format!(" -c {}", sq(&value)));
+            }
+            // The system prompt goes in as developer instructions, out of band (like
+            // claude's --system-prompt), so it never appears as — or merges into — the
+            // user's first message in the conversation.
+            //
+            // Passed as `"$(cat <file>)"`, expanded by `sh` AFTER tmux receives the
+            // command: the prompt (base + mode context + the project's AGENTS.md) can
+            // exceed tmux's ~16 KB command limit if it were inlined.
+            if !input.system_prompt.is_empty() {
+                let instructions_file = PathBuf::from(&input.system_prompt_file)
+                    .parent()
+                    .map(|p| p.join("developer_instructions.txt"))
+                    .unwrap_or_else(|| PathBuf::from("developer_instructions.txt"));
+                // Skip the flag on a write failure: `-c ""` would be a broken override.
+                if std::fs::write(
+                    &instructions_file,
+                    developer_instructions_override(&input.system_prompt),
+                )
+                .is_ok()
+                {
+                    shell_line.push_str(&format!(
+                        " -c \"$(cat {})\"",
+                        sq(&instructions_file.to_string_lossy())
+                    ));
+                }
+            }
+            if let Some(id) = resumable_chat_id(
+                input.launch_cfg.session.agent_chat_id.as_deref(),
+                None,
+                input.launch_cfg.account_dir.as_deref(),
+            ) {
+                shell_line.push_str(&format!(" resume {}", sq(&id)));
+            }
+            if let Some(model) = &input.launch_cfg.model {
+                shell_line.push_str(&format!(" -m {}", sq(model)));
+            }
+            if let Some(task) = &input.task_prompt {
+                let task_file = PathBuf::from(&input.system_prompt_file)
+                    .parent()
+                    .map(|p| p.join("task_prompt.txt"))
+                    .unwrap_or_else(|| PathBuf::from("task_prompt.txt"));
+                let _ = std::fs::write(&task_file, task);
+                shell_line.push_str(&format!(" \"$(cat {})\"", sq(&task_file.to_string_lossy())));
+            }
+            ComposePromptResult {
+                use_shell: true,
+                shell_line: Some(shell_line),
+                ..Default::default()
+            }
         }
     }
 
@@ -667,7 +740,13 @@ impl AgentPlugin for CodexPlugin {
 /// prompt as `developer_instructions` through the adapter's `CODEX_CONFIG` (a JSON
 /// object of codex config overrides). Read once when the connection is created.
 fn acp_env(ctx: &TurnContext) -> HashMap<String, String> {
-    let mut env = HashMap::from([("CODEX_PATH".to_string(), "codex".to_string())]);
+    #[cfg(windows)]
+    let codex_bin = vst_proc::path_lookup::which("codex")
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "codex".to_string());
+    #[cfg(not(windows))]
+    let codex_bin = "codex".to_string();
+    let mut env = HashMap::from([("CODEX_PATH".to_string(), codex_bin)]);
     if let Some(sys) = std::fs::read_to_string(&ctx.system_prompt_file)
         .ok()
         .filter(|s| !s.is_empty())
@@ -682,6 +761,11 @@ fn acp_env(ctx: &TurnContext) -> HashMap<String, String> {
 
 /// Name of the compiled codex ACP adapter binary shipped in the CLI tarball
 /// and as a Tauri sidecar.
+#[cfg(windows)]
+pub const CODEX_ACP_BIN_NAME: &str = "codex-acp.exe";
+/// Name of the compiled codex ACP adapter binary shipped in the CLI tarball
+/// and as a Tauri sidecar.
+#[cfg(not(windows))]
 pub const CODEX_ACP_BIN_NAME: &str = "codex-acp";
 
 /// Env var for an explicit compiled-adapter path override.
@@ -908,7 +992,7 @@ mod acp_bin_tests {
     fn codex_acp_bin_prefers_env_then_beside_exe() {
         use super::resolve_codex_acp_bin;
         let dir = tempfile::tempdir().unwrap();
-        let beside = dir.path().join("codex-acp");
+        let beside = dir.path().join(super::CODEX_ACP_BIN_NAME);
         let other = dir.path().join("override-bin");
         assert_eq!(resolve_codex_acp_bin(None, Some(dir.path())), None);
         assert_eq!(

@@ -924,7 +924,7 @@ impl Run {
         } else if self.confused {
             return None;
         } else {
-            self.cwd.as_ref()?.join(p)
+            join_shell_path(self.cwd.as_ref()?, p)
         };
         if under_dev_or_proc(&path) {
             return None;
@@ -1134,7 +1134,7 @@ impl Run {
         self.cwd = if target.starts_with('/') {
             Some(PathBuf::from(target))
         } else {
-            self.cwd.as_ref().map(|c| c.join(target))
+            self.cwd.as_ref().map(|c| join_shell_path(c, &target))
         };
     }
 
@@ -1206,7 +1206,7 @@ impl Run {
         };
         let Some(d) = self.abs(dir) else { return };
         let from = if is_mv { self.abs(source) } else { None };
-        self.add(Some(d.join(file)), from);
+        self.add(Some(join_shell_path(&d, &file.to_string_lossy())), from);
     }
 
     /// The output file of `curl -o` / `wget -O`: `-o X`, `-oX`, clusters such as
@@ -1293,8 +1293,33 @@ const WGET: Download = Download {
     dir_long: None,
 };
 
+fn join_shell_path(base: &Path, child: &str) -> PathBuf {
+    if let Some(b) = base.to_str().filter(|s| s.starts_with('/')) {
+        if b == "/" {
+            PathBuf::from(format!("/{child}"))
+        } else {
+            PathBuf::from(format!("{}/{}", b.trim_end_matches('/'), child))
+        }
+    } else {
+        base.join(child)
+    }
+}
+
 /// Does the lexically normalised path start with `/dev` or `/proc`?
 fn under_dev_or_proc(path: &Path) -> bool {
+    if let Some(s) = path.to_str().filter(|s| s.starts_with('/')) {
+        let mut stack: Vec<&str> = Vec::new();
+        for seg in s.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    stack.pop();
+                }
+                n => stack.push(n),
+            }
+        }
+        return matches!(stack.first(), Some(&"dev" | &"proc"));
+    }
     let mut stack: Vec<&OsStr> = Vec::new();
     for c in path.components() {
         match c {

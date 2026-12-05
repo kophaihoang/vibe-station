@@ -40,6 +40,7 @@ impl Drop for TmuxGuard {
     }
 }
 
+#[cfg(unix)]
 extern "C" fn kill_shared() {
     if let Some(sock) = SHARED.get() {
         Tmux::with_socket(sock.clone()).kill_server();
@@ -51,10 +52,13 @@ extern "C" fn kill_shared() {
 /// individual tests fail or panic. Never the default server.
 pub fn isolated_tmux() -> Tmux {
     let sock = SHARED.get_or_init(|| {
-        // SAFETY: registering a plain `extern "C" fn()` with libc's atexit.
-        #[allow(unsafe_code)]
-        unsafe {
-            libc::atexit(kill_shared);
+        #[cfg(unix)]
+        {
+            // SAFETY: registering a plain `extern "C" fn()` with libc's atexit.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::atexit(kill_shared);
+            }
         }
         format!("{SOCKET_PREFIX}{}-shared", std::process::id())
     });

@@ -6,25 +6,22 @@
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// Spawn `exe args...` fully detached: stdin from `/dev/null`, stdout+stderr
-/// appended to `log_path` (created/chmod'd `0600`), a fresh session (via
-/// `setsid`, so the child has no controlling terminal and isn't killed when
-/// the calling process's session ends), `cwd` as its working directory, and
-/// exactly `env` as its environment (the caller is responsible for stripping
-/// anything session-scoped before calling this — see
+/// appended to `log_path` (created/chmod'd `0600` on Unix), a fresh session
+/// (`setsid` on Unix, detached process group on Windows), `cwd` as its working
+/// directory, and exactly `env` as its environment (the caller is responsible
+/// for stripping anything session-scoped before calling this — see
 /// `cli-daemon-unification` Part 03's Decision 6).
-///
-/// No double-fork: the caller never `wait()`s on the returned child, so once
-/// the caller process exits the child is simply reparented — `setsid` alone
-/// is sufficient here because this child (a `vst daemon run` process) never
-/// opens a PTY itself (its own tmux/PTY children use `openpty` with
-/// `O_NOCTTY`), so it can never acquire a new controlling terminal by
-/// accident either.
+#[cfg(unix)]
 #[allow(unsafe_code)]
 pub fn spawn_detached(
     exe: &Path,
@@ -75,5 +72,37 @@ pub fn spawn_detached(
     // other, already-running daemon just answered slowly" (e.g. deciding
     // whether to present a fresh login URL — presenting one against a daemon
     // we didn't spawn would be pointless at best).
+    Ok(child.id())
+}
+
+#[cfg(windows)]
+pub fn spawn_detached(
+    exe: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &HashMap<String, String>,
+    log_path: &Path,
+) -> io::Result<u32> {
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let log_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
+    let log_file_stderr = log_file.try_clone()?;
+
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(log_file_stderr))
+        .creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW);
+
+    let child = cmd.spawn()?;
     Ok(child.id())
 }

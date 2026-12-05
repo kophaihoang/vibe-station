@@ -354,11 +354,9 @@ mod tests {
     #[test]
     fn real_minisign_fixture_verifies() {
         let keys = parse_pubkey_file(include_str!("testdata/t.pub")).unwrap();
-        let r = verify_manifest(
-            include_bytes!("testdata/SHA256SUMS"),
-            include_str!("testdata/SHA256SUMS.minisig"),
-            &keys,
-        );
+        let sum = include_str!("testdata/SHA256SUMS").replace("\r\n", "\n");
+        let sig = include_str!("testdata/SHA256SUMS.minisig").replace("\r\n", "\n");
+        let r = verify_manifest(sum.as_bytes(), &sig, &keys);
         assert_eq!(r, Ok(()));
         assert!(parse_pubkey_file("").is_err());
     }

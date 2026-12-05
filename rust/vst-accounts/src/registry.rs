@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,6 +31,7 @@ pub const REGISTRY_FILENAME: &str = "accounts.json";
 pub const REGISTRY_VERSION: u32 = 1;
 /// Mode of the accounts root and every account folder.
 /// Mode of the registry file and the API-key file.
+#[cfg(unix)]
 const FILE_MODE: u32 = 0o600;
 
 /// `<vst_home>/accounts/accounts.json`.
@@ -129,16 +131,16 @@ fn load_file(root: &Path) -> RegistryFile {
 /// Atomic save: tmp file 0600, fsync, rename. Creates the root 0700.
 pub(crate) fn save_file(root: &Path, registry: &RegistryFile) -> Result<(), AccountsError> {
     fs::create_dir_all(root)?;
+    #[cfg(unix)]
     fs::set_permissions(root, fs::Permissions::from_mode(crate::folders::DIR_MODE))?;
     let tmp = root.join(format!(".{REGISTRY_FILENAME}.tmp"));
     let body = serde_json::to_string_pretty(registry)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(FILE_MODE)
-        .open(&tmp)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(FILE_MODE);
+    let mut file = opts.open(&tmp)?;
     file.write_all(body.as_bytes())?;
     file.sync_all()?;
     fs::rename(&tmp, root.join(REGISTRY_FILENAME))?;

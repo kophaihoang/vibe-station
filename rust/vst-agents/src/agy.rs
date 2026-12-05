@@ -228,28 +228,39 @@ impl AgentPlugin for AgyPlugin {
                 .parent()
                 .map(|p| p.join("combined_prompt.txt"))
                 .unwrap_or_else(|| PathBuf::from("combined_prompt.txt"));
-            let _ = std::fs::write(&combined_file, combined);
-            let mut shell_line = "agy --dangerously-skip-permissions".to_string();
-            if let Some(model) = &input.launch_cfg.model {
-                shell_line.push_str(&format!(" --model {}", sq(model)));
+            let _ = std::fs::write(&combined_file, &combined);
+            #[cfg(windows)]
+            {
+                return ComposePromptResult {
+                    use_shell: false,
+                    launch_args: Some(vec!["-i".to_string(), combined]),
+                    ..Default::default()
+                };
             }
-            if let Some(id) = &input.launch_cfg.session.agent_chat_id {
-                shell_line.push_str(&format!(" --conversation {}", sq(id)));
+            #[cfg(not(windows))]
+            {
+                let mut shell_line = "agy --dangerously-skip-permissions".to_string();
+                if let Some(model) = &input.launch_cfg.model {
+                    shell_line.push_str(&format!(" --model {}", sq(model)));
+                }
+                if let Some(id) = &input.launch_cfg.session.agent_chat_id {
+                    shell_line.push_str(&format!(" --conversation {}", sq(id)));
+                }
+                let log_path = agy_log_path(&input.session_id);
+                if let Some(parent) = log_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                shell_line.push_str(&format!(" --log-file {}", sq(&log_path.to_string_lossy())));
+                shell_line.push_str(&format!(
+                    " -i \"$(cat {})\"",
+                    sq(&combined_file.to_string_lossy())
+                ));
+                return ComposePromptResult {
+                    use_shell: true,
+                    shell_line: Some(shell_line),
+                    ..Default::default()
+                };
             }
-            let log_path = agy_log_path(&input.session_id);
-            if let Some(parent) = log_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            shell_line.push_str(&format!(" --log-file {}", sq(&log_path.to_string_lossy())));
-            shell_line.push_str(&format!(
-                " -i \"$(cat {})\"",
-                sq(&combined_file.to_string_lossy())
-            ));
-            return ComposePromptResult {
-                use_shell: true,
-                shell_line: Some(shell_line),
-                ..Default::default()
-            };
         }
         ComposePromptResult::default()
     }
@@ -509,6 +520,7 @@ pub(crate) fn agy_stream_launch_spec(cwd: &Path, model: Option<&str>) -> AcpLaun
 /// Shell-quote a string (escapes embedded `'`) — see [`vst_proc::sq`]. A
 /// local unescaped `'{s}'` here once broke any task prompt containing an
 /// apostrophe (`sh -lc` syntax error → pane dies instantly → `exited`).
+#[cfg(not(windows))]
 use vst_proc::sq;
 
 #[cfg(test)]

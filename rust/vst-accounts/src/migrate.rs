@@ -2,6 +2,7 @@
 //! current shape (legacy `dir`, legacy API-key file location).
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -9,6 +10,7 @@ use vst_types::{AccountMethod, AccountRecord};
 
 use crate::{folders, secret};
 
+#[cfg(unix)]
 /// Mode of the API-key file.
 const FILE_MODE: u32 = 0o600;
 /// The API-key file name used before keys moved beside their folder.
@@ -40,8 +42,9 @@ fn move_legacy_key(dir: &Path) {
     if !legacy.exists() || key.exists() {
         return;
     }
-    let moved = fs::rename(&legacy, &key)
-        .and_then(|()| fs::set_permissions(&key, fs::Permissions::from_mode(FILE_MODE)));
+    let moved = fs::rename(&legacy, &key);
+    #[cfg(unix)]
+    let moved = moved.and_then(|()| fs::set_permissions(&key, fs::Permissions::from_mode(FILE_MODE)));
     if let Err(e) = moved {
         tracing::warn!(dir = %dir.display(), "could not move a legacy API-key file: {e}");
     }

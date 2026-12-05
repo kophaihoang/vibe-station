@@ -331,6 +331,10 @@ mod absolute_tests {
     #[test]
     fn relative_becomes_absolute_and_absolute_is_unchanged() {
         assert!(absolute(PathBuf::from("rel/x")).is_absolute());
-        assert_eq!(absolute(PathBuf::from("/a/b")), PathBuf::from("/a/b"));
+        #[cfg(windows)]
+        let abs = r"C:\a\b";
+        #[cfg(not(windows))]
+        let abs = "/a/b";
+        assert_eq!(absolute(PathBuf::from(abs)), PathBuf::from(abs));
     }
 }

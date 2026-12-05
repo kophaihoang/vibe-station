@@ -5,14 +5,19 @@
 //! fabricated worktree, no null to misread.
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use vst_types::{ProjectRecord, SessionRecord, WorktreeRecord};
 
+#[cfg(unix)]
 use crate::home::{home_dir, is_overridden};
+#[cfg(not(unix))]
+use crate::home::home_dir;
 use crate::paths::Paths;
 
 /// Serializable reference to a context. Carries projectId in both shapes.
@@ -118,7 +123,10 @@ pub fn opencode_config_path_for(ctx: &ResolvedContext, session_id: &str) -> Stri
 }
 
 /// Fallback PATH when the daemon's `PATH` env var is absent.
+#[cfg(not(windows))]
 const FALLBACK_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+#[cfg(windows)]
+const FALLBACK_PATH: &str = r"C:\Windows\System32;C:\Windows";
 
 /// Marker delimiters wrapping the `$PATH` value printed by the captured
 /// interactive shell (Decision 2). Guard against rc-file noise on stdout.
@@ -140,23 +148,48 @@ pub fn effective_path() -> String {
 /// appending unseen `extra` dirs. Empty and relative entries (`.`, `bin`, …)
 /// are dropped; entries are deduped keeping the first occurrence.
 pub fn merge_paths(base: &str, extra: &str) -> String {
-    let mut seen: Vec<String> = Vec::new();
-    let mut push = |entry: &str| {
-        let entry = entry.trim();
-        if entry.is_empty() || !entry.starts_with('/') {
-            return;
-        }
-        if !seen.iter().any(|s| s == entry) {
-            seen.push(entry.to_string());
-        }
-    };
-    for e in base.split(':') {
-        push(e);
+    #[cfg(windows)]
+    {
+        let mut seen: Vec<std::path::PathBuf> = Vec::new();
+        let mut push_os = |s: &str| {
+            for p in std::env::split_paths(s) {
+                if p.as_os_str().is_empty() || !p.is_absolute() {
+                    continue;
+                }
+                if !seen
+                    .iter()
+                    .any(|x| x.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy()))
+                {
+                    seen.push(p);
+                }
+            }
+        };
+        push_os(base);
+        push_os(extra);
+        std::env::join_paths(seen)
+            .map(|os| os.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| base.to_string())
     }
-    for e in extra.split(':') {
-        push(e);
+    #[cfg(not(windows))]
+    {
+        let mut seen: Vec<String> = Vec::new();
+        let mut push = |entry: &str| {
+            let entry = entry.trim();
+            if entry.is_empty() || !entry.starts_with('/') {
+                return;
+            }
+            if !seen.iter().any(|s| s == entry) {
+                seen.push(entry.to_string());
+            }
+        };
+        for e in base.split(':') {
+            push(e);
+        }
+        for e in extra.split(':') {
+            push(e);
+        }
+        seen.join(":")
     }
-    seen.join(":")
 }
 
 /// Extract the `$PATH` value from a `$SHELL -ilc` capture, ignoring any noise
@@ -178,6 +211,7 @@ pub fn parse_marked_path(output: &str) -> Option<String> {
 /// stdout. `None` on any failure (SHELL unset, overridden home, timeout).
 /// On timeout the whole process group is killed (a hung rc file or a
 /// backgrounded grandchild holding stdout).
+#[cfg(unix)]
 fn run_interactive_shell(script: &str, timeout: Duration) -> Option<String> {
     if is_overridden() {
         return None;
@@ -220,14 +254,25 @@ fn run_interactive_shell(script: &str, timeout: Duration) -> Option<String> {
     }
 }
 
+#[cfg(not(unix))]
+fn run_interactive_shell(_script: &str, _timeout: Duration) -> Option<String> {
+    None
+}
+
 /// Capture the user's interactive-shell PATH once. On any failure falls back to
 /// the daemon PATH.
+#[cfg(unix)]
 fn capture_shell_path() -> Option<String> {
     let out = run_interactive_shell(
         r#"printf '__VST_PATH__%s__VST_PATH__' "$PATH""#,
         Duration::from_secs(5),
     )?;
     parse_marked_path(&out)
+}
+
+#[cfg(not(unix))]
+fn capture_shell_path() -> Option<String> {
+    None
 }
 
 const CMD_MARKER: &str = "__VST_CMD__";
@@ -258,6 +303,7 @@ pub fn shell_command_v(name: &str, timeout: Duration) -> Option<String> {
 /// exist. They only matter when the shell capture failed or timed out: the
 /// result is cached for the daemon's lifetime, and without them a slow rc file
 /// at boot would leave Homebrew's tmux/gh unreachable until a restart.
+#[cfg(not(windows))]
 const WELL_KNOWN_BIN_DIRS: &[&str] = &[
     "/opt/homebrew/bin",
     "/opt/homebrew/sbin",
@@ -270,18 +316,52 @@ const WELL_KNOWN_BIN_DIRS: &[&str] = &[
 #[must_use]
 pub fn compose_effective_path(daemon: &str, shell: Option<&str>, fallback_dirs: &[&str]) -> String {
     let merged = merge_paths(daemon, shell.unwrap_or(""));
-    merge_paths(&merged, &fallback_dirs.join(":"))
+    #[cfg(windows)]
+    let sep = ";";
+    #[cfg(not(windows))]
+    let sep = ":";
+    merge_paths(&merged, &fallback_dirs.join(sep))
 }
 
 fn capture_effective_path() -> String {
     let daemon_path = std::env::var("PATH").unwrap_or_else(|_| FALLBACK_PATH.to_string());
     let shell_path = capture_shell_path();
-    let fallback: Vec<&str> = WELL_KNOWN_BIN_DIRS
-        .iter()
-        .copied()
-        .filter(|d| std::path::Path::new(d).is_dir())
-        .collect();
-    compose_effective_path(&daemon_path, shell_path.as_deref(), &fallback)
+    #[cfg(windows)]
+    {
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(std::path::PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let base = std::path::PathBuf::from(local);
+            dirs.push(base.join("Microsoft").join("WinGet").join("Links"));
+            dirs.push(
+                base.join("Microsoft")
+                    .join("WinGet")
+                    .join("Packages")
+                    .join("Google.AntigravityCLI_Microsoft.Winget.Source_8wekyb3d8bbwe"),
+            );
+        }
+        dirs.push(home_dir().join(".cargo").join("bin"));
+        dirs.push(std::path::PathBuf::from(r"D:\wamp\www\suoc\.toolchains\cargo\bin"));
+        dirs.push(std::path::PathBuf::from(r"D:\wamp\www\suoc\vibe-station\dist-win"));
+        let existing: Vec<String> = dirs
+            .into_iter()
+            .filter(|d| d.is_dir())
+            .map(|d| d.to_string_lossy().into_owned())
+            .collect();
+        let refs: Vec<&str> = existing.iter().map(String::as_str).collect();
+        compose_effective_path(&daemon_path, shell_path.as_deref(), &refs)
+    }
+    #[cfg(not(windows))]
+    {
+        let fallback: Vec<&str> = WELL_KNOWN_BIN_DIRS
+            .iter()
+            .copied()
+            .filter(|d| std::path::Path::new(d).is_dir())
+            .collect();
+        compose_effective_path(&daemon_path, shell_path.as_deref(), &fallback)
+    }
 }
 
 /// Options for `build_vst_env`.
@@ -302,13 +382,17 @@ pub fn build_vst_env(opts: &BuildVstEnvOptions) -> HashMap<String, String> {
         .join("bin")
         .display()
         .to_string();
-    let vst_data_dir = format!(
-        "{}/.vibe-station/projects/{}",
-        home_dir().display(),
-        opts.project.id
-    );
+    let vst_data_dir = home_dir()
+        .join(".vibe-station")
+        .join("projects")
+        .join(&opts.project.id)
+        .display()
+        .to_string();
     // effective_path() excludes the vst bin dir (which daemon PATH may not
     // contain); prepend it here so it always wins for vst's own shims.
+    #[cfg(windows)]
+    let path_env = format!("{vst_bin_dir};{}", effective_path());
+    #[cfg(not(windows))]
     let path_env = format!("{vst_bin_dir}:{}", effective_path());
 
     let mut env = HashMap::new();
@@ -337,21 +421,34 @@ pub fn build_vst_env(opts: &BuildVstEnvOptions) -> HashMap<String, String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn merge_paths_appends_unseen_and_dedupes() {
         assert_eq!(merge_paths("/a:/b", "/b:/c"), "/a:/b:/c");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn merge_paths_appends_unseen_and_dedupes_windows() {
+        assert_eq!(
+            merge_paths(r"C:\a;D:\b", r"D:\b;D:\c"),
+            r"C:\a;D:\b;D:\c"
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn merge_paths_empty_extra_returns_base() {
         assert_eq!(merge_paths("/a:/b", ""), "/a:/b");
     }
 
+    #[cfg(unix)]
     #[test]
     fn merge_paths_drops_empty_and_relative_entries() {
         assert_eq!(merge_paths("/a::/b", "/c:.:bin"), "/a:/b:/c");
     }
 
+    #[cfg(unix)]
     #[test]
     fn compose_effective_path_launchd_daemon_gains_shell_then_fallback_dirs() {
         // GUI-launched daemon: launchd PATH, shell capture has Homebrew.
@@ -365,6 +462,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn compose_effective_path_failed_capture_still_gets_fallback_dirs() {
         assert_eq!(
@@ -373,6 +471,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn compose_effective_path_no_fallback_keeps_daemon_then_shell() {
         assert_eq!(

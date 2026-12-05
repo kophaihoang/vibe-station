@@ -142,7 +142,7 @@ pub(crate) async fn preflight_with(
     Ok(Some(m))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::update::install::signature::test_support::{

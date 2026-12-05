@@ -21,12 +21,14 @@
 //!     init, cloudflared sweep + restore-on-boot, Tailscale port-drift check)
 //!     and serve.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+#[cfg(unix)]
 use tokio::signal::unix::{signal, SignalKind};
 
 use vst_agents::skill_resolution;
@@ -202,10 +204,12 @@ async fn write_config(
             {
                 let mut f = std::fs::File::create(&tmp).context("create config tmp")?;
                 f.write_all(out.as_bytes()).context("write config tmp")?;
+                #[cfg(unix)]
                 std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
                     .context("chmod config tmp")?;
             }
             std::fs::rename(&tmp, &dest).context("rename config")?;
+            #[cfg(unix)]
             // Ensure correct perms even if file pre-existed.
             std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600))
                 .context("chmod config")?;
@@ -763,25 +767,46 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
     // `lock_file` moves into this task — it MUST stay alive until cleanup releases it
     // here, not before.
     tokio::spawn(async move {
-        let mut sigint = signal(SignalKind::interrupt()).expect("SIGINT handler");
-        let mut sigterm = signal(SignalKind::terminate()).expect("SIGTERM handler");
-        let is_restart = tokio::select! {
-            _ = sigint.recv() => {
-                tracing::info!("\nReceived SIGINT; shutting down…");
-                false
+        #[cfg(unix)]
+        let is_restart = {
+            let mut sigint = signal(SignalKind::interrupt()).expect("SIGINT handler");
+            let mut sigterm = signal(SignalKind::terminate()).expect("SIGTERM handler");
+            tokio::select! {
+                _ = sigint.recv() => {
+                    tracing::info!("\nReceived SIGINT; shutting down…");
+                    false
+                }
+                _ = sigterm.recv() => {
+                    tracing::info!("\nReceived SIGTERM; shutting down…");
+                    false
+                }
+                _ = stop_requested_for_signal_task.notified() => {
+                    tracing::info!("[vst] Stop requested via API; shutting down…");
+                    false
+                }
+                _ = restart_notify.notified() => {
+                    tracing::info!("[vst] Restart requested via API; draining and restarting…");
+                    tokio::time::sleep(update::timing::RESTART_FLUSH_DELAY).await;
+                    true
+                }
             }
-            _ = sigterm.recv() => {
-                tracing::info!("\nReceived SIGTERM; shutting down…");
-                false
-            }
-            _ = stop_requested_for_signal_task.notified() => {
-                tracing::info!("[vst] Stop requested via API; shutting down…");
-                false
-            }
-            _ = restart_notify.notified() => {
-                tracing::info!("[vst] Restart requested via API; draining and restarting…");
-                tokio::time::sleep(update::timing::RESTART_FLUSH_DELAY).await;
-                true
+        };
+        #[cfg(not(unix))]
+        let is_restart = {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    tracing::info!("\nReceived Ctrl+C; shutting down…");
+                    false
+                }
+                _ = stop_requested_for_signal_task.notified() => {
+                    tracing::info!("[vst] Stop requested via API; shutting down…");
+                    false
+                }
+                _ = restart_notify.notified() => {
+                    tracing::info!("[vst] Restart requested via API; draining and restarting…");
+                    tokio::time::sleep(update::timing::RESTART_FLUSH_DELAY).await;
+                    true
+                }
             }
         };
         // Write what the artifact intake still holds (bounded), then stop it.

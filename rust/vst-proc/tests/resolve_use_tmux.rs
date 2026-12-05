@@ -5,7 +5,10 @@
 use vst_proc::resolve_use_tmux;
 
 #[test]
-fn undefined_defaults_to_true() {
+fn undefined_defaults_by_platform() {
+    #[cfg(windows)]
+    assert!(!resolve_use_tmux(None));
+    #[cfg(not(windows))]
     assert!(resolve_use_tmux(None));
 }
 

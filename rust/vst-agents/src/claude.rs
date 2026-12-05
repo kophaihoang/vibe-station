@@ -35,6 +35,7 @@ use crate::plugin::{
 /// Shell-quote a string (escapes embedded `'`) — see [`vst_proc::sq`]. A
 /// local unescaped `'{s}'` here once broke any task prompt containing an
 /// apostrophe (`sh -lc` syntax error → pane dies instantly → `exited`).
+#[cfg(not(windows))]
 use vst_proc::sq;
 
 /// Launch spec for the claude ACP adapter — shared by real turns and the
@@ -47,13 +48,21 @@ fn claude_acp_spec(cwd: PathBuf) -> AcpLaunchSpec {
     let command = claude_acp_bin()
         .map(|b| b.to_string_lossy().to_string())
         .unwrap_or_else(|| CLAUDE_ACP_BIN_NAME.to_string());
+    #[cfg(windows)]
+    let env = std::env::var("CLAUDE_CODE_EXECUTABLE")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| std::collections::HashMap::from([("CLAUDE_CODE_EXECUTABLE".to_string(), v)]))
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    let env = BTreeMap::from([("CLAUDE_CODE_EXECUTABLE".to_string(), "claude".to_string())])
+        .into_iter()
+        .collect();
     AcpLaunchSpec {
         command,
         args: Vec::new(),
         cwd,
-        env: BTreeMap::from([("CLAUDE_CODE_EXECUTABLE".to_string(), "claude".to_string())])
-            .into_iter()
-            .collect(),
+        env,
         initialize_timeout_ms: None,
         prompt_timeout_ms: None,
         reap_detached_descendants: false,
@@ -62,6 +71,10 @@ fn claude_acp_spec(cwd: PathBuf) -> AcpLaunchSpec {
 }
 
 /// Name of the compiled claude ACP adapter binary shipped in the CLI tarball.
+#[cfg(windows)]
+pub const CLAUDE_ACP_BIN_NAME: &str = "claude-acp.exe";
+/// Name of the compiled claude ACP adapter binary shipped in the CLI tarball.
+#[cfg(not(windows))]
 pub const CLAUDE_ACP_BIN_NAME: &str = "claude-acp";
 
 /// Env var for an explicit compiled-adapter path override.
@@ -144,6 +157,7 @@ pub fn format_skill_directive(
 }
 
 /// `.claude/vibe-recorder.sh` hook script (VST_SPAWN_TOKEN → chat-id capture).
+#[cfg(not(windows))]
 const VIBE_RECORDER_SCRIPT: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
 token="${VST_SPAWN_TOKEN:-}"
@@ -156,6 +170,7 @@ printf '%s' "$uuid" > "$dir/$token"
 "#;
 
 /// `.claude/vibe-uploads.sh` hook script (terminal-mode file upload).
+#[cfg(not(windows))]
 const VIBE_UPLOADS_SCRIPT: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
 token="${VST_SPAWN_TOKEN:-}"
@@ -171,6 +186,38 @@ for f in "${files[@]}"; do
   echo "- $path"
   rm -f "$f"
 done
+"#;
+
+#[cfg(windows)]
+const VIBE_RECORDER_MJS: &str = r#"import fs from "node:fs";
+import path from "node:path";
+const token = process.env.VST_SPAWN_TOKEN || "";
+if (!token) process.exit(0);
+const raw = fs.readFileSync(0, "utf8");
+let uuid = "";
+try { uuid = JSON.parse(raw).session_id || ""; } catch {}
+if (!uuid) process.exit(0);
+const root = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const dir = path.join(root, ".vibe-station", "agent-chat-ids");
+fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(path.join(dir, token), String(uuid));
+"#;
+
+#[cfg(windows)]
+const VIBE_UPLOADS_MJS: &str = r#"import fs from "node:fs";
+import path from "node:path";
+const token = process.env.VST_SPAWN_TOKEN || "";
+if (!token) process.exit(0);
+const root = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const dir = path.join(root, ".vibe-station", "pending-uploads", token);
+if (!fs.existsSync(dir)) process.exit(0);
+const files = fs.readdirSync(dir).map(f => path.join(dir, f)).filter(p => fs.statSync(p).isFile());
+if (!files.length) process.exit(0);
+console.log("The user attached the following file(s) via the vibe-station UI — use the Read tool to view them if relevant to the request:");
+for (const f of files) {
+  console.log("- " + fs.readFileSync(f, "utf8").trim());
+  try { fs.unlinkSync(f); } catch {}
+}
 "#;
 
 /// The `/vst` custom slash-command template written to `.claude/commands/vst.md`.
@@ -322,22 +369,48 @@ impl AgentPlugin for ClaudePlugin {
     }
 
     fn compose_launch_prompt(&self, input: ComposePromptInput) -> ComposePromptResult {
-        let file_part = format!("\"$(cat {})\"", sq(&input.system_prompt_file));
-        let mut shell_line =
-            format!("claude --dangerously-skip-permissions --chrome --system-prompt {file_part}");
-        if let Some(model) = &input.launch_cfg.model {
-            shell_line.push_str(&format!(" --model {}", sq(model)));
+        #[cfg(windows)]
+        {
+            let mut args = vec![
+                "--dangerously-skip-permissions".to_string(),
+                "--chrome".to_string(),
+                "--system-prompt".to_string(),
+                input.system_prompt,
+            ];
+            if let Some(model) = &input.launch_cfg.model {
+                args.push("--model".to_string());
+                args.push(model.clone());
+            }
+            if let Some(task) = &input.task_prompt {
+                args.push(task.clone());
+            }
+            return ComposePromptResult {
+                use_shell: false,
+                shell_line: None,
+                launch_args: Some(args),
+                post_launch_input: None,
+                ..Default::default()
+            };
         }
-        if let Some(task) = &input.task_prompt {
-            shell_line.push(' ');
-            shell_line.push_str(&sq(task));
-        }
-        ComposePromptResult {
-            use_shell: true,
-            shell_line: Some(shell_line),
-            launch_args: None,
-            post_launch_input: None,
-            ..Default::default()
+        #[cfg(not(windows))]
+        {
+            let file_part = format!("\"$(cat {})\"", sq(&input.system_prompt_file));
+            let mut shell_line =
+                format!("claude --dangerously-skip-permissions --chrome --system-prompt {file_part}");
+            if let Some(model) = &input.launch_cfg.model {
+                shell_line.push_str(&format!(" --model {}", sq(model)));
+            }
+            if let Some(task) = &input.task_prompt {
+                shell_line.push(' ');
+                shell_line.push_str(&sq(task));
+            }
+            ComposePromptResult {
+                use_shell: true,
+                shell_line: Some(shell_line),
+                launch_args: None,
+                post_launch_input: None,
+                ..Default::default()
+            }
         }
     }
 
@@ -376,10 +449,25 @@ impl AgentPlugin for ClaudePlugin {
                 let _ = fs::write(&vst_command_path, VST_COMMAND).await;
             }
 
-            let hook_script = claude_dir.join("vibe-recorder.sh");
-            write_mode_755(&hook_script, VIBE_RECORDER_SCRIPT).await;
-            let uploads_script = claude_dir.join("vibe-uploads.sh");
-            write_mode_755(&uploads_script, VIBE_UPLOADS_SCRIPT).await;
+            #[cfg(windows)]
+            let (recorder_cmd, uploads_cmd) = {
+                let hook_script = claude_dir.join("vibe-recorder.mjs");
+                write_mode_755(&hook_script, VIBE_RECORDER_MJS).await;
+                let uploads_script = claude_dir.join("vibe-uploads.mjs");
+                write_mode_755(&uploads_script, VIBE_UPLOADS_MJS).await;
+                (
+                    "node .claude/vibe-recorder.mjs",
+                    "node .claude/vibe-uploads.mjs",
+                )
+            };
+            #[cfg(not(windows))]
+            let (recorder_cmd, uploads_cmd) = {
+                let hook_script = claude_dir.join("vibe-recorder.sh");
+                write_mode_755(&hook_script, VIBE_RECORDER_SCRIPT).await;
+                let uploads_script = claude_dir.join("vibe-uploads.sh");
+                write_mode_755(&uploads_script, VIBE_UPLOADS_SCRIPT).await;
+                (".claude/vibe-recorder.sh", ".claude/vibe-uploads.sh")
+            };
 
             let _ = ensure_gitignore_entry(root.join(".gitignore"), ".claude/").await;
             let _ = ensure_gitignore_entry(root.join(".gitignore"), ".vibe-station/").await;
@@ -398,17 +486,17 @@ impl AgentPlugin for ClaudePlugin {
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
-            let needs_session_start = !has_hook_command(&session_start, ".claude/vibe-recorder.sh");
-            let needs_uploads = !has_hook_command(&upload_hooks, ".claude/vibe-uploads.sh");
+            let needs_session_start = !has_hook_command(&session_start, recorder_cmd);
+            let needs_uploads = !has_hook_command(&upload_hooks, uploads_cmd);
 
             if needs_session_start || needs_uploads {
                 let mut new_session_start = session_start;
                 if needs_session_start {
-                    new_session_start.push(hook_entry(".claude/vibe-recorder.sh"));
+                    new_session_start.push(hook_entry(recorder_cmd));
                 }
                 let mut new_upload_hooks = upload_hooks;
                 if needs_uploads {
-                    new_upload_hooks.push(hook_entry(".claude/vibe-uploads.sh"));
+                    new_upload_hooks.push(hook_entry(uploads_cmd));
                 }
                 let obj = settings.as_object_mut().expect("settings object");
                 let hooks = obj.entry("hooks").or_insert_with(|| serde_json::json!({}));
@@ -852,10 +940,11 @@ mod tests {
             spec.args
         );
         assert!(
-            spec.command.ends_with("claude-acp"),
+            spec.command.ends_with(super::CLAUDE_ACP_BIN_NAME),
             "command should be the claude-acp adapter, got {}",
             spec.command
         );
+        #[cfg(not(windows))]
         assert_eq!(
             spec.env.get("CLAUDE_CODE_EXECUTABLE").map(String::as_str),
             Some("claude")
@@ -866,7 +955,7 @@ mod tests {
     fn claude_acp_bin_prefers_env_then_beside_exe() {
         use super::resolve_claude_acp_bin;
         let dir = tempfile::tempdir().unwrap();
-        let beside = dir.path().join("claude-acp");
+        let beside = dir.path().join(super::CLAUDE_ACP_BIN_NAME);
         let other = dir.path().join("override-bin");
         // Nothing exists yet: nothing resolves, and a dangling override is ignored.
         assert_eq!(resolve_claude_acp_bin(None, Some(dir.path())), None);

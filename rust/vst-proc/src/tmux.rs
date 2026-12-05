@@ -794,7 +794,15 @@ mod wait_bounded_tests {
     fn quick_children_do_not_pay_a_fixed_floor() {
         let start = Instant::now();
         for _ in 0..20 {
-            let child = Command::new("true")
+            #[cfg(windows)]
+            let mut cmd = {
+                let mut c = Command::new("cmd.exe");
+                c.args(["/d", "/c", "exit", "0"]);
+                c
+            };
+            #[cfg(not(windows))]
+            let mut cmd = Command::new("true");
+            let child = cmd
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()

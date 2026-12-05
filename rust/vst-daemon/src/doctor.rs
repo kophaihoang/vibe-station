@@ -109,34 +109,50 @@ async fn with_timeout(
 }
 
 pub fn check_tmux() -> DoctorCheck {
-    let resolved_path = resolve_bin_path("tmux");
-    if let Some(path) = resolved_path {
-        DoctorCheck {
+    #[cfg(windows)]
+    {
+        return DoctorCheck {
             name: "tmux".to_string(),
             status: DoctorStatus::Ok,
-            required: true,
-            group: CheckGroup::Required,
-            message: "tmux found on PATH".to_string(),
-            resolved_path: Some(path),
-            ..Default::default()
-        }
-    } else {
-        DoctorCheck {
-            name: "tmux".to_string(),
-            status: DoctorStatus::Error,
-            required: true,
-            group: CheckGroup::Required,
-            message: tmux_missing_message(
-                &std::env::var_os("PATH")
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            ),
+            required: false,
+            group: CheckGroup::Optional,
+            message: "Direct ConPTY enabled on Windows (tmux not required)".to_string(),
             resolved_path: None,
             ..Default::default()
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        let resolved_path = resolve_bin_path("tmux");
+        if let Some(path) = resolved_path {
+            DoctorCheck {
+                name: "tmux".to_string(),
+                status: DoctorStatus::Ok,
+                required: true,
+                group: CheckGroup::Required,
+                message: "tmux found on PATH".to_string(),
+                resolved_path: Some(path),
+                ..Default::default()
+            }
+        } else {
+            DoctorCheck {
+                name: "tmux".to_string(),
+                status: DoctorStatus::Error,
+                required: true,
+                group: CheckGroup::Required,
+                message: tmux_missing_message(
+                    &std::env::var_os("PATH")
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                ),
+                resolved_path: None,
+                ..Default::default()
+            }
         }
     }
 }
 
+#[cfg(not(windows))]
 /// Names the searched PATH so a "not found" from a GUI-launched daemon is
 /// self-diagnosing (it is the daemon's PATH, not the user's terminal's).
 fn tmux_missing_message(path: &str) -> String {
@@ -1013,6 +1029,7 @@ mod tests {
     }
 
     // 3.T1
+    #[cfg(not(windows))]
     #[test]
     fn tmux_missing_message_names_the_searched_path() {
         assert_eq!(

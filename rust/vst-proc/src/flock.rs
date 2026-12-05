@@ -13,7 +13,10 @@
 //! released on process exit (including a crash) with no manual cleanup.
 
 use std::fs::File;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 
 /// Attempt to take an exclusive, non-blocking advisory lock on `file`.
 ///
@@ -24,6 +27,7 @@ use std::os::unix::io::AsRawFd;
 /// same open file description, e.g. via `try_clone()`) stays open — the
 /// caller MUST keep `file` alive for as long as the lock should be held;
 /// dropping it releases the lock immediately.
+#[cfg(unix)]
 #[allow(unsafe_code)]
 pub fn try_lock_exclusive(file: &File) -> std::io::Result<bool> {
     // SAFETY: `file.as_raw_fd()` returns a valid, open fd borrowed from
@@ -39,6 +43,45 @@ pub fn try_lock_exclusive(file: &File) -> std::io::Result<bool> {
             Ok(false)
         } else {
             Err(err)
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn try_lock_exclusive(file: &File) -> std::io::Result<bool> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_IO_PENDING, ERROR_LOCK_VIOLATION, HANDLE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    // SAFETY: `OVERLAPPED` is a plain Win32 POD struct; zero-initialization sets
+    // offset and hEvent cleanly. Locking at a high byte offset avoids blocking
+    // normal file reads of the PID string at offset 0 (Windows locks are mandatory).
+    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+    overlapped.Anonymous.Anonymous.Offset = 0x7FFF_0000;
+    let handle = file.as_raw_handle() as HANDLE;
+    // SAFETY: `handle` is borrowed from `file`, which outlives this call, and
+    // `overlapped` is a valid mutable `OVERLAPPED` pointer.
+    let ok = unsafe {
+        LockFileEx(
+            handle,
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    };
+    if ok != 0 {
+        Ok(true)
+    } else {
+        let code = unsafe { GetLastError() };
+        if code == ERROR_LOCK_VIOLATION || code == ERROR_IO_PENDING {
+            Ok(false)
+        } else {
+            Err(std::io::Error::from_raw_os_error(code as i32))
         }
     }
 }

@@ -131,20 +131,27 @@ async fn offline_records_last_error_not_panic() {
 }
 
 fn script(path: &Path, ver: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, format!("#!/bin/sh\necho {ver}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(windows)]
+    {
+        std::fs::write(path, format!("@echo off\r\necho {ver}\r\n")).unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\necho {ver}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 fn write_pending(dir: &Path, version: &str, exe: &Path) {
-    std::fs::write(
-        dir.join("update-state.json"),
-        format!(
-            r#"{{"pendingRestart":{{"version":"{version}","exePath":"{}","kind":"daemon"}}}}"#,
-            exe.display()
-        ),
-    )
-    .unwrap();
+    let payload = serde_json::json!({
+        "pendingRestart": {
+            "version": version,
+            "exePath": exe.display().to_string(),
+            "kind": "daemon",
+        }
+    });
+    std::fs::write(dir.join("update-state.json"), payload.to_string()).unwrap();
 }
 
 #[tokio::test]
@@ -163,7 +170,7 @@ async fn pending_restart_cleared_on_construction_when_caught_up() {
 #[tokio::test]
 async fn pending_restart_cleared_on_check_when_exe_reports_old_version() {
     let tmp = tempfile::tempdir().unwrap();
-    let exe = tmp.path().join("vst");
+    let exe = tmp.path().join(if cfg!(windows) { "vst.cmd" } else { "vst" });
     script(&exe, "1.0.0");
     write_pending(tmp.path(), "9.9.9", &exe);
     let s = UpdateService::new(UpdateConfig {
@@ -181,7 +188,7 @@ async fn pending_restart_cleared_on_check_when_exe_reports_old_version() {
 #[tokio::test]
 async fn pending_restart_kept_when_exe_reports_pending_version() {
     let tmp = tempfile::tempdir().unwrap();
-    let exe = tmp.path().join("vst");
+    let exe = tmp.path().join(if cfg!(windows) { "vst.cmd" } else { "vst" });
     script(&exe, "9.9.9");
     write_pending(tmp.path(), "9.9.9", &exe);
     let s = UpdateService::new(UpdateConfig {

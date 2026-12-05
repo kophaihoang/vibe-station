@@ -54,12 +54,31 @@ pub fn native_daemon_tests_enabled(test: &str) -> bool {
     false
 }
 
+#[cfg(unix)]
 fn signal_group(signal: &str, pgid: u32) -> bool {
     Command::new("kill")
         .arg(format!("-{signal}"))
         .arg("--")
         .arg(format!("-{pgid}"))
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn signal_group(signal: &str, pgid: u32) -> bool {
+    if signal == "0" {
+        return pid_alive(pgid);
+    }
+    let mut cmd = Command::new("taskkill.exe");
+    cmd.arg("/PID").arg(pgid.to_string()).arg("/T");
+    if signal == "KILL" {
+        cmd.arg("/F");
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -76,14 +95,32 @@ pub fn group_alive(pgid: u32) -> bool {
 /// Whether process `pid` still exists (a zombie counts).
 #[must_use]
 pub fn pid_alive(pid: u32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    #[cfg(unix)]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        let out = Command::new("tasklist.exe")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                let s = String::from_utf8_lossy(&o.stdout);
+                s.contains(&format!("\"{pid}\""))
+            }
+            _ => false,
+        }
+    }
 }
 
 fn wait_group_gone(pgid: u32, mut child: Option<&mut Child>, grace: Duration) -> bool {
@@ -145,8 +182,17 @@ impl ChildGuard {
     /// # Errors
     /// Whatever [`Command::spawn`] returns.
     pub fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
-        use std::os::unix::process::CommandExt;
-        let child = cmd.process_group(0).spawn()?;
+        #[cfg(unix)]
+        let child = {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0).spawn()?
+        };
+        #[cfg(windows)]
+        let child = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP).spawn()?
+        };
         let pgid = child.id();
         Ok(Self { child, pgid })
     }

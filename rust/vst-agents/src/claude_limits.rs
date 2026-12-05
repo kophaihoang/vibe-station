@@ -546,14 +546,25 @@ fn window_placeholders() -> Vec<(&'static str, Option<u32>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
-    fn make_executable(dir: &std::path::Path, name: &str) {
-        let p = dir.join(name);
-        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut perms = std::fs::metadata(&p).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&p, perms).unwrap();
+    fn make_executable(dir: &std::path::Path, name: &str) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let p = dir.join(format!("{name}.cmd"));
+            std::fs::write(&p, "@echo off\r\nexit /b 0\r\n").unwrap();
+            p
+        }
+        #[cfg(not(windows))]
+        {
+            let p = dir.join(name);
+            std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+            let mut perms = std::fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&p, perms).unwrap();
+            p
+        }
     }
 
     #[test]
@@ -608,7 +619,7 @@ mod tests {
     fn resolve_or_not_installed_found() {
         let dir = unique_tmp("found");
         std::fs::create_dir_all(&dir).unwrap();
-        make_executable(&dir, "claude");
+        let expected = make_executable(&dir, "claude");
         let as_of = crate::util::now_iso_8601();
         let windows = [("five_hour", Some(300))];
         let path = resolve_or_not_installed(
@@ -619,7 +630,9 @@ mod tests {
             &as_of,
         )
         .unwrap();
-        assert_eq!(path, dir.join("claude"));
+        assert!(path
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&expected.to_string_lossy()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -627,7 +640,7 @@ mod tests {
     fn resolve_or_not_installed_codex_found() {
         let dir = unique_tmp("codex-found");
         std::fs::create_dir_all(&dir).unwrap();
-        make_executable(&dir, "codex");
+        let expected = make_executable(&dir, "codex");
         let as_of = crate::util::now_iso_8601();
         let windows = [("primary", None)];
         let path = resolve_or_not_installed(
@@ -638,7 +651,9 @@ mod tests {
             &as_of,
         )
         .unwrap();
-        assert_eq!(path, dir.join("codex"));
+        assert!(path
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&expected.to_string_lossy()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

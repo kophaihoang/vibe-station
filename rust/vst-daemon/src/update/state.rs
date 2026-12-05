@@ -197,9 +197,13 @@ impl StateStore {
 }
 
 fn write_mode_0600(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true).mode(0o600);
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
     let mut f = opts.open(path)?;
     std::io::Write::write_all(&mut f, bytes)?;
     f.sync_all()
@@ -248,9 +252,12 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         let parsed: StateFile = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed, StateFile::default());
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]

@@ -61,11 +61,24 @@ mod tests {
     #[test]
     fn times_out_a_hung_child_and_reads_a_good_one() {
         let t0 = Instant::now();
-        assert!(run_first_line(Path::new("sleep"), &["30"], Duration::from_millis(300)).is_none());
-        assert!(t0.elapsed() < Duration::from_secs(3));
-        assert_eq!(
-            run_first_line(Path::new("echo"), &["hi"], Duration::from_secs(5)).as_deref(),
-            Some("hi")
+        #[cfg(windows)]
+        let hung = run_first_line(
+            Path::new("powershell.exe"),
+            &["-NoProfile", "-Command", "Start-Sleep 30"],
+            Duration::from_millis(300),
         );
+        #[cfg(not(windows))]
+        let hung = run_first_line(Path::new("sleep"), &["30"], Duration::from_millis(300));
+        assert!(hung.is_none());
+        assert!(t0.elapsed() < Duration::from_secs(3));
+        #[cfg(windows)]
+        let ok = run_first_line(
+            Path::new("cmd.exe"),
+            &["/d", "/c", "echo", "hi"],
+            Duration::from_secs(5),
+        );
+        #[cfg(not(windows))]
+        let ok = run_first_line(Path::new("echo"), &["hi"], Duration::from_secs(5));
+        assert_eq!(ok.as_deref(), Some("hi"));
     }
 }

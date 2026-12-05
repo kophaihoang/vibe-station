@@ -1268,6 +1268,7 @@ mod tests {
 
     /// One deadline covers the whole probe. A binary that never exits must not
     /// hold the caller (a spawn path) past it, and must be killed.
+    #[cfg(unix)]
     #[test]
     fn help_probe_is_bounded_and_kills_a_hung_binary() {
         use std::os::unix::fs::PermissionsExt;
@@ -1289,6 +1290,7 @@ mod tests {
 
     /// A probe that produces no output at all is `Unknown`, never a guess (and
     /// never a shape that could emit a flag the CLI rejects).
+    #[cfg(unix)]
     #[test]
     fn help_probe_without_output_is_unknown() {
         let dir = tempfile::tempdir().unwrap();

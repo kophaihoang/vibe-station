@@ -5,7 +5,15 @@
 //! session's `useTmux` is a concrete boolean before it reaches spawn/lifecycle
 //! code.
 
-/// `None` (absent) coerces to `true`; an explicit value passes through.
+/// `None` (absent) coerces to `true` on Unix (tmux available) and `false` on
+/// Windows (native Direct ConPTY); an explicit value passes through.
 pub fn resolve_use_tmux(input: Option<bool>) -> bool {
-    input.unwrap_or(true)
+    #[cfg(windows)]
+    {
+        input.unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        input.unwrap_or(true)
+    }
 }

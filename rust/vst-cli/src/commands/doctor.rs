@@ -120,7 +120,9 @@ pub fn find_serve_port(config: Option<&TailscaleServeJson>) -> Option<u16> {
 pub fn get_daemon_port_from_config(home: Option<&Path>) -> Option<u16> {
     let home = match home {
         Some(h) => h.to_path_buf(),
-        None => std::env::var_os("HOME").map(PathBuf::from)?,
+        None => std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)?,
     };
     let raw = std::fs::read_to_string(home.join(".vibe-station").join("config.json")).ok()?;
     let cfg: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -186,13 +188,7 @@ fn print_table_hint(check_name: &str) {
 }
 
 fn which(bin: &str) -> bool {
-    SyncCommand::new("which")
-        .arg(bin)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    vst_proc::path_lookup::which(bin).is_some()
 }
 
 /// The daemon's own tailscale command builder (off-PATH app bundle, `TAILSCALE_BE_CLI`);
@@ -279,6 +275,9 @@ async fn check_tailscale() -> bool {
 pub async fn run_doctor() -> Result<(), (String, i32)> {
     let mut all_ok = true;
 
+    #[cfg(windows)]
+    let tmux_ok = check("Direct ConPTY enabled (tmux not required on Windows)", || true);
+    #[cfg(not(windows))]
     let tmux_ok = check("tmux is available", || {
         SyncCommand::new("tmux")
             .arg("-V")
@@ -314,14 +313,8 @@ pub async fn run_doctor() -> Result<(), (String, i32)> {
     }
 
     // `omp` installed through bun is a bun script: it needs `bun` on PATH too.
-    if let Some(omp) = SyncCommand::new("which")
-        .arg("omp")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-    {
-        if vst_daemon::doctor::script_needs_bun(std::path::Path::new(omp.trim()))
+    if let Some(omp) = vst_proc::path_lookup::which("omp") {
+        if vst_daemon::doctor::script_needs_bun(&omp)
             && !check("bun is on PATH (omp needs it)", || which("bun"))
         {
             print_table_hint("omp-bun");

@@ -291,8 +291,11 @@ pub async fn spawn_headless_daemon() -> Result<(String, bool), String> {
 pub async fn spawn_headless_daemon_with_exe(
     exe: &std::path::Path,
 ) -> Result<(String, bool), String> {
-    let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_string())?;
-    let home_path = PathBuf::from(&home);
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME/USERPROFILE is not set".to_string())?;
+    let home_path = home;
     // Found in review: this used to hardcode `~/.vibe-station/daemon.log`,
     // silently diverging from the existing `daemon_log_path()` helper's real
     // `~/.vibe-station/logs/daemon.log` (which is what the README/other docs
@@ -467,6 +470,10 @@ async fn present_login_url(base_url: &str, open_locally: bool) {
 fn open_url(url: &str) {
     if cfg!(target_os = "macos") {
         let _ = std::process::Command::new("open").arg(url).spawn();
+    } else if cfg!(target_os = "windows") {
+        let _ = std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn();
     } else if cfg!(target_os = "linux") {
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }

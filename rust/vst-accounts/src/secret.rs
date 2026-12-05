@@ -7,6 +7,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -82,12 +83,12 @@ pub fn remove_api_key(dir: &Path) -> io::Result<()> {
 pub fn write_api_key(dir: &Path, key: &str) -> Result<(), SecretError> {
     validate_key(key)?;
     let path = key_path(dir);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.open(&path)?;
+    #[cfg(unix)]
     // `mode` only applies on create: re-pin before the key is written.
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     file.write_all(key.as_bytes())?;

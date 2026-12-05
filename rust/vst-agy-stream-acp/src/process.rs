@@ -287,28 +287,49 @@ impl AgyProcess {
     }
 }
 
-/// Send a signal to `pid` without `unsafe` (via `kill(1)`).
+/// Send a signal to `pid` without `unsafe` (via `kill(1)` on Unix or
+/// `taskkill` on Windows).
 ///
 /// # Errors
 ///
-/// When `kill` cannot be spawned, or exits non-zero (unknown pid, no
-/// permission).
+/// When the kill command cannot be spawned, or exits non-zero (unknown pid,
+/// no permission).
 pub fn signal_pid(pid: u32, signal: Signal) -> std::io::Result<()> {
-    let flag = match signal {
-        Signal::Int => "-INT",
-        Signal::Kill => "-KILL",
-    };
-    let output = std::process::Command::new("kill")
-        .arg(flag)
-        .arg(pid.to_string())
-        .output()?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!(
-            "kill {flag} {pid} failed: {}",
-            output.status
-        )))
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("taskkill.exe");
+        cmd.args(["/PID", &pid.to_string(), "/T"]);
+        if matches!(signal, Signal::Kill) {
+            cmd.arg("/F");
+        }
+        let output = cmd.output()?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "taskkill {pid} failed: {}",
+                output.status
+            )))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let flag = match signal {
+            Signal::Int => "-INT",
+            Signal::Kill => "-KILL",
+        };
+        let output = std::process::Command::new("kill")
+            .arg(flag)
+            .arg(pid.to_string())
+            .output()?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "kill {flag} {pid} failed: {}",
+                output.status
+            )))
+        }
     }
 }
 
